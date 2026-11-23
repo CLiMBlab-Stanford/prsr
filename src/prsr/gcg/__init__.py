@@ -151,7 +151,7 @@ def stages(
 
     `replacements` maps a script name (`"fixes"`, `"rules"`, or
     `"kill_unaries"`) to the functions used instead of that script's rules,
-    by rule key (see `prsr.gcg.engine`). It defaults to the structural rules
+    by rule key (see `prsr.gcg.engine`). It defaults to the literal guards
     in `prsr.gcg.structural.REPLACEMENTS`; `{}` applies every original
     regex. `observer` is called after every rule of steps 2 to 4. The last
     element is `reannotate(line)`.

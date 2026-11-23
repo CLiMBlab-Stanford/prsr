@@ -34,19 +34,27 @@ these types. The module is provisional and may change in a minor release.
 `stages(line)` returns the line after the repairs, after the gcg15 rules,
 and at the end, as `reannotate` computes them. Its `replacements` and
 `observer` arguments, and the `prsr.gcg.engine` module they come from, let
-a rule be traced or replaced by a function on the tree. By default,
-`stages` and `reannotate` use the structural rules in
-`prsr.gcg.structural`, each checked against the regex it replaces on all of
-WSJ; `stages(line, {})` applies only the original regexes. These modules and
-arguments are provisional too.
+a rule be traced or replaced by a function. `stages(line, {})` applies only
+the original regexes. By default `stages` and `reannotate` give the same
+results faster:
 
-`prsr.gcg.transforms` holds the steps that have moved to transforms on
-`prsr.trees.Tree`, which read lines without regard to spacing. So far this is
-`kill_unaries`: by default `kill_unaries` and `stages` use the transform,
-which gives the ModelBlocks output on every WSJ line except one, where it
-differs only in a space before `)` and the final output is the same. It
-raises `ValueError` for a line that is not a tree. With `replacements` or
-`observer` given, the regex script runs instead. This module is provisional.
+- the rules of `fixes` and the bottom-up passes of `rules` are skipped,
+  returning `False`, when a string their regex must match is missing from
+  the line (`prsr.gcg.structural`);
+- the top-down pass of `rules` walks the tree
+  (`prsr.gcg.transforms.rules_top_down`), tries at each node only the rules
+  its label allows, and applies some rules as tree operations
+  (`prsr.gcg.top_down`);
+- `kill_unaries` is a transform on `prsr.trees.Tree`
+  (`prsr.gcg.transforms`). It reads lines without regard to spacing, so it
+  differs from ModelBlocks on one WSJ line, only in a space before `)`;
+  the final output is the same. It raises `ValueError` for a line that is
+  not a tree.
+
+Each of these is checked against the regexes on all of WSJ. With
+`replacements` or `observer` given, the regex scripts run instead, except
+that a `"top_down"` entry in `replacements` is used for the top-down pass.
+These modules and arguments are provisional.
 
 `GCG15_VERSION` increments whenever `reannotate` would give any tree a
 different result. `ARTICLE` is the line ModelBlocks writes before the trees
