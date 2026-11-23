@@ -5,8 +5,8 @@ from __future__ import annotations
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from prsr.gcg import fail_tree, fixes, kill_unaries, move_operators, rules
-from prsr.gcg.perl import PerlString
+from prsr.gcg import stages
+from prsr.gcg.engine import CURRENT, read, write
 from prsr.validation import Paths, run
 
 STAGES = (("fixed", ".fixed.senttrees"), ("annotated", ".annotated"), ("final", ".gcg15.senttrees"))
@@ -37,18 +37,6 @@ def reference(paths: Paths, section: str) -> None:
     )
 
 
-def stages(line: str) -> tuple[str, str, str]:
-    """prsr's output for one line after the fixes, the annotation, and the end."""
-    text = PerlString(line + "\n", fixes.VARIABLES)
-    fixes.fix(text)
-    fixed = text.text
-    text = PerlString(fixed, rules.VARIABLES)
-    rules.annotate(text)
-    annotated = text.text
-    final = move_operators(fail_tree(kill_unaries(annotated)))
-    return fixed.rstrip("\n"), annotated.rstrip("\n"), final.rstrip("\n")
-
-
 def _check(job):
     line, references = job
     for (name, _), mine, theirs in zip(STAGES, stages(line), references, strict=True):
@@ -77,3 +65,57 @@ def compare(paths: Paths, section: str, processes: int = 8) -> int:
                     )
     print(f"WSJ {section}: {len(source)} lines, {mismatches} mismatches")
     return mismatches
+
+
+def _states(line: str) -> dict[str, list]:
+    """For each script, the number of distinct states and the ones `read` cannot give back."""
+    found: dict[str, list] = {}
+    seen: set[int] = set()
+
+    def check(state, text):
+        counts = found.setdefault(state.script, [0, []])
+        counts[0] += 1
+        body = text.rstrip("\n")
+        try:
+            ok = write(read(body, CURRENT[state.script])) == body
+            reason = "differs"
+        except ValueError as error:
+            ok, reason = False, str(error)
+        if not ok:
+            counts[1].append((reason, body))
+
+    def observer(state, key, before, result):
+        if id(state) not in seen:
+            seen.add(id(state))
+            check(state, before)
+        if state.text != before:
+            check(state, state.text)
+
+    stages(line, observer=observer)
+    return found
+
+
+def states(paths: Paths, section: str, processes: int = 8) -> int:
+    """Check that every state the rules see in one section reads back as a `Marked` tree.
+
+    Prints, for each script, the number of distinct states and of states
+    that do not, with up to three examples, and returns the total number that
+    do not. `!ARTICLE` lines are skipped.
+    """
+    source = Path(paths.gcg15 / f"wsj{section}.senttrees").read_text(encoding="utf-8").splitlines()
+    lines = [line for line in source if line.startswith("(")]
+    totals: dict[str, list] = {}
+    with ProcessPoolExecutor(processes) as pool:
+        for found in pool.map(_states, lines, chunksize=16):
+            for script, (count, failures) in found.items():
+                total = totals.setdefault(script, [0, 0, []])
+                total[0] += count
+                total[1] += len(failures)
+                total[2] += failures[: 3 - len(total[2])]
+    bad = 0
+    for script, (count, failures, examples) in totals.items():
+        bad += failures
+        print(f"WSJ {section} {script}: {count} states, {failures} not trees")
+        for reason, body in examples:
+            print(f"  {reason}: {body[:200]}")
+    return bad

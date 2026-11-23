@@ -33,11 +33,11 @@ do in ModelBlocks.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from functools import lru_cache
 
 from prsr.gcg import fixes, rules
-from prsr.gcg.perl import PerlString
+from prsr.gcg.engine import Key, Observer, Replacement, State
 from prsr.gcg.trees import Category, Feature, map_labels, parse, relabel
 
 __all__ = [
@@ -50,6 +50,7 @@ __all__ = [
     "kill_unaries",
     "ptb_lines",
     "reannotate",
+    "stages",
     "move_operators",
 ]
 
@@ -84,9 +85,16 @@ def ptb_lines(text: str) -> list[str]:
     return lines
 
 
-def kill_unaries(text: str) -> str:
-    """`killUnaries.pl -l`: collapse unary branches above lexical chains, drop empties."""
-    line = PerlString(text)
+def kill_unaries(
+    text: str,
+    replacements: Mapping[Key, Replacement] | None = None,
+    observer: Observer | None = None,
+) -> str:
+    """`killUnaries.pl -l`: collapse unary branches above lexical chains, drop empties.
+
+    `replacements` and `observer` are passed to `prsr.gcg.engine.State`.
+    """
+    line = State(text, None, "kill_unaries", replacements, observer)
     line.sub(r"\~", "!tilde!", g=True)
     line.sub(r"[\[\]]", "!", g=True)
     while line.search(r"\([^\(\)]*\)"):
@@ -123,11 +131,28 @@ def fail_tree(line: str) -> str:
 
 def reannotate(line: str) -> str:
     """The gcg15 tree for one tree line from `ptb_lines` (steps 2-6), without a newline."""
-    text = PerlString(line + "\n", fixes.VARIABLES)
+    return stages(line)[2]
+
+
+def stages(
+    line: str,
+    replacements: Mapping[Key, Replacement] | None = None,
+    observer: Observer | None = None,
+) -> tuple[str, str, str]:
+    """The line after the fixes (step 2), the annotation (step 3), and step 6, without newlines.
+
+    `replacements` and `observer` are passed to the `prsr.gcg.engine.State`
+    of every step that rewrites the line with rules (steps 2 to 4). With
+    neither, the last element is `reannotate(line)`.
+    """
+    text = State(line + "\n", fixes.VARIABLES, "fixes", replacements, observer)
     fixes.fix(text)
-    text = PerlString(text.text, rules.VARIABLES)
+    fixed = text.text
+    text = State(fixed, rules.VARIABLES, "rules", replacements, observer)
     rules.annotate(text)
-    return move_operators(fail_tree(kill_unaries(text.text))).rstrip("\n")
+    annotated = text.text
+    final = move_operators(fail_tree(kill_unaries(annotated, replacements, observer)))
+    return fixed.rstrip("\n"), annotated.rstrip("\n"), final.rstrip("\n")
 
 
 def move_operators(line: str) -> str:

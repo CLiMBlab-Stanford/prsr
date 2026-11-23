@@ -11,7 +11,13 @@ export PRSR_MODELBLOCKS=/path/to/modelblocks-release PRSR_PTB3=/path/to/PTB3
 python -m prsr.validation --help              # the commands, in pipeline order
 python -m prsr.validation gcg15-reference 23
 python -m prsr.validation gcg15-compare 23
+python -m prsr.validation gcg15-states 23
 ```
+
+`gcg15-compare` compares prsr's fixed, annotated, and final lines with the
+reference stages. `gcg15-states` checks that every intermediate line the
+gcg15 rules see reads back exactly as a `prsr.gcg.engine.Marked` tree, which
+structural rules rely on.
 
 | Variable | Meaning |
 | --- | --- |

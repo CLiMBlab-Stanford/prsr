@@ -36,6 +36,12 @@ def main(argv: list[str] | None = None) -> int:
         section,
         ("--processes", {"type": int, "default": 8}),
     )
+    command(
+        "gcg15-states",
+        "check that every state the gcg15 rules see in one section reads back as a tree",
+        section,
+        ("--processes", {"type": int, "default": 8}),
+    )
     command("berkeley-build", "clone the Berkeley parser and compile the Java harnesses")
     command("berkeley-prepare", "the trainer's input from the gcg15 references of WSJ 02-21")
     command(
@@ -145,6 +151,8 @@ def main(argv: list[str] | None = None) -> int:
 
             if name == "gcg15-reference":
                 gcg15.reference(where, args.section)
+            elif name == "gcg15-states":
+                return 1 if gcg15.states(where, args.section, args.processes) else 0
             else:
                 return 1 if gcg15.compare(where, args.section, args.processes) else 0
         elif name.startswith("berkeley") or name in ("compare-onestep", "compare-split-merge"):
