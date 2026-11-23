@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import re
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from prsr.gcg import fail_tree, fixes, kill_unaries, rules
+from prsr.gcg import fail_tree, fixes, kill_unaries, move_operators, rules
 from prsr.gcg.perl import PerlString
 from prsr.validation import Paths, run
 
@@ -46,9 +45,7 @@ def stages(line: str) -> tuple[str, str, str]:
     text = PerlString(fixed, rules.VARIABLES)
     rules.annotate(text)
     annotated = text.text
-    final = fail_tree(kill_unaries(annotated))
-    final = re.sub(r"\(([^ ]*)-f[^ ]*", r"(\1", final)
-    final = re.sub(r"\(([^ ]*)-l([A-Z])([^ ]*)", r"(\1\3-l\2", final)
+    final = move_operators(fail_tree(kill_unaries(annotated)))
     return fixed.rstrip("\n"), annotated.rstrip("\n"), final.rstrip("\n")
 
 

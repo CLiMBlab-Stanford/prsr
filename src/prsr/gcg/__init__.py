@@ -22,8 +22,8 @@ exactly:
 5. `fail_tree`: replace a tree whose reannotation failed, recognizable by a
    category with no lowercase letter, by a right-branching tree of `FAIL`
    nodes over its words (`makefailtrees.py`).
-6. Remove `-f` tags (the original treebank category) and move each `-l` tag
-   (the attachment operator) to the end of its category.
+6. `move_operators`: remove `-f` tags (the original treebank category) and
+   move each `-l` tag (the attachment operator) to the end of its category.
 
 `reannotate` runs steps 2-6 on one line. Lines that are not trees, such as
 the `!ARTICLE` delimiters between files, pass through steps 2 and 3 as they
@@ -34,9 +34,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from functools import lru_cache
 
 from prsr.gcg import fixes, rules
 from prsr.gcg.perl import PerlString
+from prsr.gcg.trees import Category, Feature, map_labels, parse, relabel
 
 __all__ = [
     "mark_preterminals",
@@ -48,6 +50,7 @@ __all__ = [
     "kill_unaries",
     "ptb_lines",
     "reannotate",
+    "move_operators",
 ]
 
 GCG15_VERSION = 1
@@ -124,28 +127,100 @@ def reannotate(line: str) -> str:
     fixes.fix(text)
     text = PerlString(text.text, rules.VARIABLES)
     rules.annotate(text)
-    result = fail_tree(kill_unaries(text.text))
-    result = re.sub(r"\(([^ ]*)-f[^ ]*", r"(\1", result)
-    result = re.sub(r"\(([^ ]*)-l([A-Z])([^ ]*)", r"(\1\3-l\2", result)
-    return result.rstrip("\n")
+    return move_operators(fail_tree(kill_unaries(text.text))).rstrip("\n")
+
+
+def move_operators(line: str) -> str:
+    """Step 6: drop each label's `-f` tag and move its `-l` operator to the end.
+
+    The last `-f` feature is removed along with every feature after it. The
+    last remaining `-l` feature whose argument is one capital letter then
+    moves to the end of the label. Both edits apply to the label's top-level
+    features only. On the labels that the gcg15 pipeline writes, this gives
+    the same result as the Makefile's substitutions.
+    """
+    return relabel(line, _move_operators)
+
+
+@lru_cache(maxsize=65536)
+def _move_operators(label: str) -> str:
+    category = Category.parse(label)
+    features = category.features
+    found = [i for i, f in enumerate(features) if f.op == "f"]
+    if found:
+        features = features[: found[-1]]
+    found = [i for i, f in enumerate(features) if f.op == "l" and _is_letter(f.arg)]
+    if found:
+        i = found[-1]
+        features = features[:i] + features[i + 1 :] + (features[i],)
+    return str(Category(category.base, features))
+
+
+def _is_letter(arg: str | Category) -> bool:
+    return isinstance(arg, str) and len(arg) == 1 and "A" <= arg <= "Z"
+
+
+_MORPHOLOGY = re.compile(r"-x[^-} ][^ |]*[|][^- ]*")
 
 
 def remove_operators(line: str) -> str:
-    """ModelBlocks' `.nol` step: drop `-l`/`+l` operator tags and `-x` morphology tags."""
-    line = re.sub(r"[-+]l.(?=[^\)]* )", "", line)
-    return re.sub(r"-x[^-} ][^ |]*[|][^- ]*", "", line)
+    """ModelBlocks' `.nol` step: drop `-l` operator features and `-x` morphology tags.
+
+    `-l` features are removed at every depth, including inside `{...}`
+    arguments. A `-x` tag is removed with the Makefile's pattern,
+    `-x[^-} ][^ |]*[|][^- ]*`, applied to each label: it ends at the first
+    `-` after a `|`, so it can cover more than one feature.
+    """
+    return relabel(line, _remove_operators)
+
+
+@lru_cache(maxsize=65536)
+def _remove_operators(label: str) -> str:
+    return _MORPHOLOGY.sub("", str(_drop_operators(Category.parse(label))))
+
+
+def _drop_operators(category: Category) -> Category:
+    return Category(
+        category.base,
+        tuple(
+            Feature(f.op, _drop_operators(f.arg) if isinstance(f.arg, Category) else f.arg)
+            for f in category.features
+            if f.op != "l"
+        ),
+    )
 
 
 def mark_preterminals(line: str) -> str:
     """ModelBlocks' `.prtrm` step: add `-PRTRM` to preterminals; commas become `Pc`, colons `Pk`.
 
-    A category containing a comma is cut at its first `-` after it and
-    replaced by `Pc`, and one starting with a colon by `Pk`, as the
-    Makefile's substitutions do.
+    A label whose base contains a comma gets the base `Pc`, and one whose base
+    starts with a colon has that colon replaced by `Pk`. Every label is
+    checked, not only preterminals. Lines without a `(`, such as `ARTICLE`,
+    are returned unchanged.
+
+    Raises `ValueError` for any other line that is not a tree that
+    `prsr.gcg.trees.parse` reads back exactly.
     """
-    line = re.sub(r"\(([^\(\) ]*) ([^\(\) ]*)\)", r"(\1-PRTRM \2)", line)
-    line = re.sub(r"\([^ ]*,[^ -]*", "(Pc", line)
-    return re.sub(r"\(:", "(Pk", line)
+    if "(" not in line:
+        return line
+    tree = parse(line)
+    if str(tree) != line:
+        raise ValueError(f"not a tree line in the gcg15 format: {line!r}")
+
+    return str(map_labels(tree, lambda node: _mark_preterminal(node.label, node.is_preterminal)))
+
+
+@lru_cache(maxsize=65536)
+def _mark_preterminal(label: str, preterminal: bool) -> str:
+    category = Category.parse(label)
+    if preterminal:
+        category = Category(category.base, (*category.features, Feature("", "PRTRM")))
+    base = category.base
+    if "," in base:
+        base = "Pc"
+    elif base.startswith(":"):
+        base = "Pk" + base[1:]
+    return str(Category(base, category.features))
 
 
 def training_lines(lines: Iterable[str], fail_trees: str = "drop") -> list[str]:

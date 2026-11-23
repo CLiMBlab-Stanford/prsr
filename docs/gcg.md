@@ -22,8 +22,14 @@ for line in ptb_lines(open("wsj_0001.mrg").read()):
   trees).
 - `training_lines(lines, fail_trees="drop")`: reannotated lines prepared for
   `prsr.training_tree`; see [Training](training.md).
-- `fail_tree`, `kill_unaries`, `remove_operators`, and `mark_preterminals`
-  are the individual steps.
+- `fail_tree`, `kill_unaries`, `move_operators`, `remove_operators`, and
+  `mark_preterminals` are the individual steps.
+
+`prsr.gcg.trees` reads tree lines into trees (`parse`) and labels into
+categories (`Category.parse`), which split a label such as `V-aN-b{I-aN}-lA`
+into its base `V` and its features. `str` gives the line or label back
+exactly. `move_operators`, `remove_operators`, and `mark_preterminals` work on
+these types. The module is provisional and may change in a minor release.
 
 `GCG15_VERSION` increments whenever `reannotate` would give any tree a
 different result. `ARTICLE` is the line ModelBlocks writes before the trees

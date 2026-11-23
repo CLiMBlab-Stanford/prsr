@@ -4,7 +4,7 @@ The stable API is:
 
 - in `prsr`: `train`, `Grammar`, `Parser`, `Parse`, `Pcfg`, `Tree`,
   `training_tree`, `TRAIN_VERSION`, and `PARSE_VERSION`;
-- the `prsr.gcg` module;
+- the `prsr.gcg` module, except the provisional `prsr.gcg.trees`;
 - in `prsr.leftcorner`: `compile_model`, `Compiled`, `MAX_DEPTH`, and
   `ITERATIONS`, for tools that compile a model once and keep it;
 - `prsr.evaluation.for_scoring`, `gold_for_scoring`, and `unlabeled`, for
