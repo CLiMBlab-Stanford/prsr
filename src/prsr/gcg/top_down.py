@@ -588,6 +588,147 @@ def _guards() -> dict[Key, Replacement]:
 _FAR_KEYS = frozenset(key for key in _rule_keys() if key not in _NEAR and _far(key))
 
 
+# D. Propagate gap tags down: a node whose label has a gap tag and index,
+# such as `-g{V-rN}-1`, passes them to each child that contains the
+# matching trace, `[-NONE- *T*-1]`. The rules repeat, the first that applies
+# wins, and each tags the last such child, so the tree versions keep that
+# order: tags inserted later come first in the label.
+
+
+def _prefixes(label: str, kind: str):
+    """The ends of the regex's prefix group, longest first.
+
+    `kind` is `"iN"` for `[^ \\{]*-iN`, `"brace"` for `[^ \\{]*`, and `"any"`
+    for `[^ ]*`.
+    """
+    limit = len(label)
+    if kind in ("iN", "brace"):
+        brace = label.find("{")
+        if brace >= 0:
+            limit = brace
+    for end in range(limit, -1, -1):
+        if kind == "iN":
+            if end >= 3 and label.endswith("-iN", 0, end) and "{" not in label[: end - 3]:
+                yield end
+        else:
+            yield end
+
+
+def _alternatives(label: str, start: int, options):
+    """The gap tags at `label[start:]`, in the regex's order.
+
+    Each option is a fixed string; a pair `(lead, excluded)` for
+    `lead[^excluded]*`, tried from the longest run down; or a triple
+    `(lead, excluded, close)` for `lead[^excluded]*close`, where `close` is
+    one of the excluded characters, so only the longest run can be followed
+    by it.
+    """
+    for option in options:
+        if isinstance(option, str):
+            if label.startswith(option, start):
+                yield option
+            continue
+        lead, excluded = option[0], option[1]
+        if not label.startswith(lead, start):
+            continue
+        end = start + len(lead)
+        while end < len(label) and label[end] not in excluded:
+            end += 1
+        if len(option) == 3:
+            if label.startswith(option[2], end):
+                yield label[start : end + len(option[2])]
+            continue
+        for stop in range(end, start + len(lead) - 1, -1):
+            yield label[start:stop]
+
+
+def _index(label: str, start: int) -> str | None:
+    """`-[0-9]+(?![0-9])` at `label[start:]`."""
+    if not label.startswith("-", start):
+        return None
+    end = start + 1
+    while end < len(label) and label[end].isdigit():
+        end += 1
+    return label[start:end] if end > start + 1 else None
+
+
+def _traces(node: Marked, found: set[str]) -> None:
+    """The words `w` of the nodes `[-NONE- w]` below `node`."""
+    for child in node.children:
+        if isinstance(child, Marked):
+            if (
+                child.open == "["
+                and child.close == "]"
+                and child.label == "-NONE-"
+                and len(child.children) == 1
+                and isinstance(child.children[0], str)
+                and (child.spacing is None or child.spacing[-1] == "")
+            ):
+                found.add(child.children[0])
+            _traces(child, found)
+
+
+def _gap_rule(prefix: str, options, tags: str, traces: tuple[str, ...]) -> Replacement:
+    """A rule of section D that passes a gap tag and index down to the last child with its trace."""
+
+    @_guard
+    def rule(state: State) -> bool | None:
+        node = state.tree()
+        if node.open != "^":
+            return False
+        if node.spacing is not None:
+            return None
+        children = []
+        for child in node.children:
+            if isinstance(child, Marked) and child.open == "<":
+                if child.close != ">" or not child.children:
+                    return None
+                found: set[str] = set()
+                _traces(child, found)
+                children.append((child, found))
+        label = node.label
+        for end in _prefixes(label, prefix):
+            for gap in _alternatives(label, end, options):
+                index = _index(label, end + len(gap))
+                if index is None:
+                    continue
+                tag = gap + index
+                wanted = {f"*{trace}*{index}" for trace in traces}
+                for child, found in reversed(children):
+                    if tag in child.label or not wanted & found:
+                        continue
+                    cut = next(
+                        (
+                            i
+                            for i in range(len(child.label) - 1)
+                            if child.label[i] == "-" and child.label[i + 1] in tags
+                        ),
+                        None,
+                    )
+                    if cut is None:
+                        continue
+                    child.label = child.label[:cut] + tag + child.label[cut:]
+                    state.set_tree(node, state._current)
+                    return True
+        return False
+
+    return rule
+
+
+_GAPS = [
+    _gap_rule("iN", ["-g{V-rN}", "-g{C-rN}"], "fghjlpi", ("T", "ICH", "INTERNAL")),
+    _gap_rule("iN", [("-g", "- ")], "fghjlpi", ("T", "ICH", "INTERNAL")),
+    _gap_rule("brace", ["-g{V-rN}", "-g{C-rN}"], "fghjl", ("T", "ICH", "INTERNAL")),
+    _gap_rule("any", [("-g", "- {}"), ("-g{", "{} ", "}")], "fghjl", ("T", "ICH", "INTERNAL")),
+    _gap_rule(
+        "any",
+        [("-h", "- "), "-h{V-rN}", "-h{C-rN}", "-h{R-aN}", "-h{I-aN}"],
+        "fghjl",
+        ("RNR", "ICH"),
+    ),
+]
+
+
 REPLACEMENTS: Mapping[Key, Replacement] = {
     (
         "sub",
@@ -757,3 +898,8 @@ def run_node(state: State) -> None:
         head = _head(state)
         if head is None or not any(state.sub(*key[1:]) for key in _D_CANDIDATES(head)):
             break
+
+
+if not all(key[1].endswith(r"\][^>]*)>(.*)\^") for key in _D[:5]):
+    raise ValueError("section D of top_down_node changed")
+REPLACEMENTS = {**REPLACEMENTS, **dict(zip(_D[:5], _GAPS, strict=True))}
