@@ -22,20 +22,70 @@ This module is provisional: its names may change in a minor release.
 
 from __future__ import annotations
 
+import ast
+import inspect
+import re
+import textwrap
 from collections.abc import Mapping
+from re import _parser
 
+from prsr.gcg import rules
 from prsr.gcg.engine import CURRENT, Key, Marked, Replacement, State, read, write
+from prsr.gcg.perl import _compile, interpolate
 
 __all__ = ["REPLACEMENTS", "NodeState"]
 
+_COMPILED: dict = {}
+
 
 class NodeState(State):
-    """The current node of the top-down pass and the rest of the line after it.
+    """The current node of the top-down pass and the text the rules see after it.
 
-    `tree()` reads only the node at the start of the line, `^...^` while it
-    is current or `<...>` after a rule sends it back to be visited again;
-    the text after it is kept as is.
+    The text is the current node, written `^...^`, then the closing brackets
+    that follow it in the line up to the first space (`near`). That is all
+    most rules can read, since their patterns end at the node's closing `^`
+    and their lookaheads cannot cross both that `^` and a space. The rules
+    in `_FAR` can read further; for them the rest of the line is added with
+    the regex: when it matches, the text then runs to the end of the line.
+
+    `tree()` reads only the node at the start of the text, `^...^` while it
+    is current or `<...>` after a rule sends it back to be visited again.
     """
+
+    def __init__(self, node: Marked, near: str, far, replacements, observer):
+        super().__init__("", rules.VARIABLES, "rules", replacements, observer)
+        self._tree = node
+        self._text = None
+        self._end = near
+        self._far = far
+        self.extended = False
+
+    def sub(self, pattern: str, replacement: str, g: bool = False) -> bool:
+        if self.observer is not None:
+            return super().sub(pattern, replacement, g)
+        key = ("sub", pattern, replacement, g)
+        found = self.replacements.get(key)
+        if found is not None:
+            result = found(self)
+            if result is not None:
+                return result
+        return self.legacy(key)
+
+    def legacy(self, key: Key) -> bool:
+        kind, pattern, replacement, g = key
+        compiled = _COMPILED.get(key)
+        if compiled is None:
+            compiled = _COMPILED[key] = _compile(pattern, replacement, rules.VARIABLES)
+        regex, expand = compiled
+        far = not self.extended and key in _FAR_KEYS
+        text = self.text + self._far() if far else self.text
+        if kind == "search":
+            return regex.search(text) is not None
+        text, count = regex.subn(expand, text, count=0 if g else 1)
+        if count:
+            self.text = text  # leave the tree in place when nothing matched
+            self.extended = self.extended or far
+        return count > 0
 
     def tree(self) -> Marked:
         if self._tree is None:
@@ -49,6 +99,23 @@ class NodeState(State):
         if self._tree is None:
             self.tree()  # so that the text after the node is kept
         super().set_tree(tree, current)
+
+    def mark_children(self) -> None:
+        """`PerlString.mark_children` on the tree: the outermost `[...]` nodes inside become `<...>`."""
+        node = self.tree()
+        _mark_outermost(node)
+        self.set_tree(node, self._current)
+
+
+def _mark_outermost(node: Marked) -> None:
+    for child in node.children:
+        if isinstance(child, Marked):
+            if child.open == "[" and child.close == "]":
+                child.open, child.close = "<", ">"
+            elif child.open == "[" or child.close == "]":
+                raise ValueError("mismatched brackets")
+            else:
+                _mark_outermost(child)
 
 
 def _node_end(text: str) -> int:
@@ -139,6 +206,388 @@ def _empty_category(inner: str) -> bool:
     return False
 
 
+# Label guards. Every rule of the top-down pass starts with `\^` and the
+# current node's label. The leading items of its pattern that cannot match a
+# space and contain no lookaround must match within `^` plus the label, so
+# when they do not, the rule cannot apply and its regex need not run.
+
+
+def _items(pattern: str) -> list[str]:
+    """Split a Python pattern into its top-level items, each with its quantifier."""
+    items, i = [], 0
+    while i < len(pattern):
+        start = i
+        char = pattern[i]
+        if char == "\\":
+            i += 2
+        elif char == "[":
+            i += 1
+            if i < len(pattern) and pattern[i] == "^":
+                i += 1
+            if i < len(pattern) and pattern[i] == "]":
+                i += 1
+            while pattern[i] != "]":
+                i += 2 if pattern[i] == "\\" else 1
+            i += 1
+        elif char == "(":
+            depth = 0
+            while True:
+                c = pattern[i]
+                if c == "\\":
+                    i += 2
+                    continue
+                if c == "[":
+                    i += 1
+                    if pattern[i] == "^":
+                        i += 1
+                    if pattern[i] == "]":
+                        i += 1
+                    while pattern[i] != "]":
+                        i += 2 if pattern[i] == "\\" else 1
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                i += 1
+        else:
+            i += 1
+        while i < len(pattern):
+            quantifier = re.match(r"[*+?]\??|\{\d*(?:,\d*)?\}\??", pattern[i:])
+            if not quantifier:
+                break
+            i += quantifier.end()
+        items.append(pattern[start:i])
+    return items
+
+
+_SPACE_CATEGORIES = {"CATEGORY_SPACE", "CATEGORY_NOT_DIGIT", "CATEGORY_NOT_WORD"}
+
+
+def _label_only(parsed) -> bool:
+    """Whether a parsed pattern can match only non-space characters, with no lookaround."""
+    for op, av in parsed:
+        name = str(op)
+        if name == "LITERAL":
+            if av == 32:
+                return False
+        elif name == "NOT_LITERAL":
+            if av != 32:
+                return False
+        elif name == "IN":
+            negate = any(str(o) == "NEGATE" for o, _ in av)
+            space = False
+            for o, v in av:
+                o = str(o)
+                if o == "LITERAL" and v == 32:
+                    space = True
+                elif o == "RANGE" and v[0] <= 32 <= v[1]:
+                    space = True
+                elif o == "CATEGORY" and str(v) in _SPACE_CATEGORIES:
+                    space = True
+            if space != negate:
+                return False
+        elif name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+            if not _label_only(av[2]):
+                return False
+        elif name == "SUBPATTERN":
+            if not _label_only(av[3]):
+                return False
+        elif name == "BRANCH":
+            if not all(_label_only(branch) for branch in av[1]):
+                return False
+        elif name == "CATEGORY":
+            if str(av) in _SPACE_CATEGORIES:
+                return False
+        else:  # ANY, AT, ASSERT, ASSERT_NOT, GROUPREF, ...
+            return False
+    return True
+
+
+def _label_guard(pattern: str) -> tuple[re.Pattern[str], int] | None:
+    """The leading part of a rule's pattern, as a regex, and the number of spaces it matches.
+
+    The part is the pattern's first items up to the first one that could
+    match a space or contains a lookaround, except that single literal
+    spaces are kept. Lookaheads between them are dropped, which only
+    weakens the test. Any match of the pattern then starts with a match of
+    this part within the text up to the space after the ones it matches.
+    `None` when the part is only `\\^`.
+    """
+    python = interpolate(pattern, rules.VARIABLES)
+    items = _items(python)
+    if not items or items[0] != "\\^":
+        return None
+    kept, spaces = [items[0]], 0
+    for item in items[1:]:
+        if item == " ":
+            kept.append(item)
+            spaces += 1
+            continue
+        item = _without_lookarounds(item)  # dropping a lookaround only weakens the test
+        if not item:
+            continue
+        try:
+            parsed = _parser.parse(item, re.ASCII)
+        except re.error:
+            break
+        if not _label_only(parsed):
+            break
+        kept.append(item)
+    while kept and kept[-1] == " ":
+        kept.pop()
+        spaces -= 1
+    if len(kept) == 1:
+        return None
+    try:
+        return re.compile("".join(kept), re.ASCII), spaces
+    except re.error:
+        return None
+
+
+def _without_lookarounds(item: str) -> str:
+    """`item` with every `(?=...)`, `(?!...)`, `(?<=...)`, and `(?<!...)` removed."""
+    out, i = [], 0
+    while i < len(item):
+        if item.startswith(("(?=", "(?!", "(?<=", "(?<!"), i):
+            depth = 0
+            while True:
+                char = item[i]
+                if char == "\\":
+                    i += 2
+                    continue
+                if char == "[":
+                    i = _class_end(item, i)
+                    continue
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                i += 1
+            continue
+        if item[i] == "\\":
+            out.append(item[i : i + 2])
+            i += 2
+        elif item[i] == "[":
+            end = _class_end(item, i)
+            out.append(item[i:end])
+            i = end
+        else:
+            out.append(item[i])
+            i += 1
+    return "".join(out)
+
+
+def _class_end(pattern: str, i: int) -> int:
+    """The index after the character class that starts at `pattern[i]`."""
+    i += 1
+    if i < len(pattern) and pattern[i] == "^":
+        i += 1
+    if i < len(pattern) and pattern[i] == "]":
+        i += 1
+    while pattern[i] != "]":
+        i += 2 if pattern[i] == "\\" else 1
+    return i + 1
+
+
+def _literals(parsed, found: list[str], run: list[str]) -> None:
+    """Collect the strings any match of a parsed pattern must contain, outside lookarounds."""
+    for op, av in parsed:
+        name = str(op)
+        if name == "LITERAL":
+            run.append(chr(av))
+            continue
+        if run:
+            found.append("".join(run))
+            run.clear()
+        if name == "SUBPATTERN":
+            _literals(av[3], found, run)
+        elif name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT") and av[0] >= 1:
+            _literals(av[2], found, [])
+        if run:
+            found.append("".join(run))
+            run.clear()
+
+
+def _required(pattern: str) -> tuple[str, ...]:
+    """Strings that must occur in the current node's text for the rule to match."""
+    python = interpolate(pattern, rules.VARIABLES)
+    if not python.endswith("\\^"):
+        return ()  # the match can run past the node
+    found: list[str] = []
+    run: list[str] = []
+    _literals(_parser.parse(python, re.ASCII), found, run)
+    if run:
+        found.append("".join(run))
+    return tuple(sorted({f for f in found if len(f) >= 2 and f != "^"}, key=len, reverse=True))
+
+
+def _guarded(guard: re.Pattern[str], spaces: int) -> Replacement:
+    """A replacement that returns `False` when `guard` cannot match, and otherwise leaves the rule to its regex."""
+    seen: dict[str, bool] = {}
+
+    def rule(state: State) -> bool | None:
+        text = state.text
+        if not text.startswith("^"):
+            return False if "^" not in text else None
+        end = -1
+        for _ in range(spaces + 1):
+            end = text.find(" ", end + 1)
+            if end < 0:
+                break
+        head = text if end < 0 else text[:end]
+        found = seen.get(head)
+        if found is None:
+            found = seen[head] = guard.match(head) is not None
+        return None if found else False
+
+    return rule
+
+
+def _rule_keys() -> list[Key]:
+    """The keys of the rules `prsr.gcg.rules.top_down_node` applies, in order."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(rules.top_down_node)))
+    keys = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        if node.func.attr not in ("sub", "search") or not node.args:
+            continue
+        if not all(isinstance(a, ast.Constant) for a in node.args):
+            continue
+        g = any(k.arg == "g" and getattr(k.value, "value", False) for k in node.keywords)
+        if node.func.attr == "sub":
+            keys.append(("sub", node.args[0].value, node.args[1].value, g))
+        else:
+            keys.append(("search", node.args[0].value, "", False))
+    return keys
+
+
+def _far(key: Key) -> bool:
+    """Whether a rule can read past the first space after the current node's closing `^`.
+
+    That is when its pattern does not end at `\\^`, or when one of its
+    lookarounds can match both `^` and a space.
+    """
+    python = interpolate(key[1], rules.VARIABLES)
+    if not python.endswith("\\^"):
+        return True
+    found: list = []
+    _lookarounds(_parser.parse(python, re.ASCII), found)
+    return any(_can_match(sub, 94) and _can_match(sub, 32) for sub in found)
+
+
+def _lookarounds(parsed, found: list) -> None:
+    for op, av in parsed:
+        name = str(op)
+        if name in ("ASSERT", "ASSERT_NOT"):
+            found.append(av[1])
+            _lookarounds(av[1], found)
+        elif name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+            _lookarounds(av[2], found)
+        elif name == "SUBPATTERN":
+            _lookarounds(av[3], found)
+        elif name == "BRANCH":
+            for branch in av[1]:
+                _lookarounds(branch, found)
+
+
+_CATEGORIES = {
+    "CATEGORY_SPACE": lambda c: chr(c).isspace(),
+    "CATEGORY_NOT_SPACE": lambda c: not chr(c).isspace(),
+    "CATEGORY_DIGIT": lambda c: 48 <= c <= 57,
+    "CATEGORY_NOT_DIGIT": lambda c: not 48 <= c <= 57,
+    "CATEGORY_WORD": lambda c: chr(c).isalnum() or c == 95,
+    "CATEGORY_NOT_WORD": lambda c: not (chr(c).isalnum() or c == 95),
+}
+
+
+def _can_match(parsed, char: int) -> bool:
+    """Whether some item of a parsed pattern can match the character `char`."""
+    for op, av in parsed:
+        name = str(op)
+        if name == "ANY":
+            return True
+        if name == "LITERAL" and av == char or name == "NOT_LITERAL" and av != char:
+            return True
+        if name == "IN":
+            negate, hit = False, False
+            for o, v in av:
+                o = str(o)
+                negate = negate or o == "NEGATE"
+                hit = hit or (
+                    o == "LITERAL"
+                    and v == char
+                    or o == "RANGE"
+                    and v[0] <= char <= v[1]
+                    or o == "CATEGORY"
+                    and _CATEGORIES[str(v)](char)
+                )
+            if hit != negate:
+                return True
+        if name == "CATEGORY" and _CATEGORIES[str(av)](char):
+            return True
+        if name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT") and _can_match(av[2], char):
+            return True
+        if name == "SUBPATTERN" and _can_match(av[3], char):
+            return True
+        if name == "BRANCH" and any(_can_match(b, char) for b in av[1]):
+            return True
+        if name in ("ASSERT", "ASSERT_NOT") and _can_match(av[1], char):
+            return True
+    return False
+
+
+# Rules `_far` counts as far that read only the node. The bracket adjustment
+# `(<[^>]*)<([^<>]*)>` is not anchored at `^`, but after the current node
+# the line has only `<...>` nodes holding `[...]` nodes and closing
+# brackets, where it cannot match. In the unary collapse, both parts of the
+# lookahead `(?![^>\]]*-NONE-[^>\[]*>)` stop at the child's closing `>`.
+_NEAR = {
+    ("sub", "(<[^>]*)<([^<>]*)>", r"\1\[\2\]", False),
+    (
+        "sub",
+        r"\^([^ ]*-f)[^ ]* <(?![^ ]*-f)(?![^>\]]*-NONE-[^>\[]*>)([^>]*)>\^",
+        r"<\1\2>",
+        False,
+    ),
+}
+
+
+def _checking(guard: Replacement | None, required: tuple[str, ...]) -> Replacement:
+    """`guard`, after a test that the strings in `required` occur in the text."""
+
+    def rule(state: State) -> bool | None:
+        text = state.text
+        for literal in required:
+            if literal not in text:
+                return False
+        return guard(state) if guard is not None else None
+
+    return rule
+
+
+def _guards() -> dict[Key, Replacement]:
+    found = {}
+    for key in _rule_keys():
+        found_guard = _label_guard(key[1])
+        guard = _guarded(*found_guard) if found_guard is not None else None
+        required = _required(key[1])
+        if required:
+            found[key] = _checking(guard, required)
+        elif guard is not None:
+            found[key] = guard
+    return found
+
+
+_FAR_KEYS = frozenset(key for key in _rule_keys() if key not in _NEAR and _far(key))
+
+
 REPLACEMENTS: Mapping[Key, Replacement] = {
     (
         "sub",
@@ -147,4 +596,5 @@ REPLACEMENTS: Mapping[Key, Replacement] = {
         False,
     ): _collapse_unary,
 }
-"""The top-down rules with a tree version, by rule key."""
+REPLACEMENTS = {**_guards(), **REPLACEMENTS}
+"""The top-down rules with a tree version or a label guard, by rule key."""

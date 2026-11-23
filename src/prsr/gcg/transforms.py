@@ -145,60 +145,103 @@ def _top_down(text: str, replacements, observer) -> str:
     line.sub(r"\)", r"\]", g=True)
     body = line.text.rstrip("\n")
     end = line.text[len(body) :]
-    if body.count("^") != 2 or not body.startswith("^"):
+    if body.count("^") != 2 or not body.startswith("^") or re.search(r"[^\S ]", body):
         raise _Unsupported
     try:
         root = read(body, CURRENT["rules"])
     except ValueError as error:
         raise _Unsupported from error
-    current, parent, index = root, None, 0
-    while current is not None:
-        sibling = None
-        if parent is not None and index + 1 < len(parent.children):
-            if isinstance(parent.children[index + 1], Marked):
-                sibling = parent.children[index + 1]
-        gaps = _gaps(parent) if parent is not None else None
-        line_text = write_marked(root)
-        begin = line_text.index("^")
-        after = line_text.index("^", begin + 1) + 1
-        skip = len(gaps[index + 1] + write_marked(sibling)) if sibling is not None else 0
-        tail = line_text[after + skip :]
-        state = top_down.NodeState(
-            line_text[begin:], rules.VARIABLES, "rules", replacements, observer
-        )
-        rules.top_down_node(state)
-        state.sub(r"\^(.*?)\^", r"\(\1\)")
-        if not state.text.endswith(tail):
-            raise _Unsupported
-        changed = state.text[: len(state.text) - len(tail)]
+    path: list[tuple[Marked, int]] = []  # (parent, index) from the root down to the current node
+    current = root
+    while True:
+        near = _near(path)
+        seen: list[str] = []
+
+        def far(path=path, near=near, seen=seen) -> str:
+            if not seen:
+                seen.append(_rest(path)[len(near) :])
+            return seen[0]
+
+        state = top_down.NodeState(current, near, far, replacements, observer)
         try:
-            holder = read("(X " + changed + ")", CURRENT["rules"])
+            rules.top_down_node(state)
+            node = state.tree()
         except ValueError as error:
             raise _Unsupported from error
-        parts = holder.children
-        if len(parts) != (2 if sibling is not None else 1) or not all(
-            isinstance(part, Marked) for part in parts
-        ):
-            raise _Unsupported
-        held = _gaps(holder)
-        if held[0] != " " or held[-1] != "":
-            raise _Unsupported
-        if parent is None:
-            root = parts[0]
+        after = state._end
+        if node.open == "^":
+            node.open, node.close = "(", ")"
+        if path:
+            parent, index = path[-1]
+            parent.children[index] = node
         else:
-            parent.children[index] = parts[0]
-            if sibling is not None:
-                parent.children[index + 1] = parts[1]
-                gaps[index + 1] = held[1]
-                parent.spacing = None if gaps == [" "] * (len(gaps) - 1) + [""] else gaps
-        found = _first_pending(root)
-        if found is None:
-            break
-        current, parent, index = found
+            root = node
+        if not state.extended:
+            if after != near:
+                raise _Unsupported
+        elif after != near + far():
+            _update_sibling(path, after, near + far())
+        if root.open == "<":
+            path, current = [], root
+        else:
+            found = _first_pending(root, [])
+            if found is None:
+                break
+            path = found
+            parent, index = path[-1]
+            current = parent.children[index]
         if current.close != ">" or _has_angle(current):
             raise _Unsupported
         current.open = current.close = "^"
     return write_marked(root) + end
+
+
+def _near(path: list[tuple[Marked, int]]) -> str:
+    """The closing brackets right after the current node in the line, up to the next space."""
+    closers = []
+    for parent, index in reversed(path):
+        gaps = _gaps(parent)
+        if index + 1 < len(parent.children) or gaps[-1]:
+            break
+        closers.append(parent.close)
+    return "".join(closers)
+
+
+def _rest(path: list[tuple[Marked, int]]) -> str:
+    """The line after the current node."""
+    pieces = []
+    for parent, index in reversed(path):
+        gaps = _gaps(parent)
+        for i in range(index + 1, len(parent.children)):
+            child = parent.children[i]
+            pieces.append(gaps[i] + (child if isinstance(child, str) else write_marked(child)))
+        pieces.append(gaps[-1] + parent.close)
+    return "".join(pieces)
+
+
+def _update_sibling(path: list[tuple[Marked, int]], after: str, before: str) -> None:
+    """Read back the next sibling of the current node, the only node after it a rule rewrites."""
+    if not path:
+        raise _Unsupported
+    parent, index = path[-1]
+    if index + 1 >= len(parent.children) or not isinstance(parent.children[index + 1], Marked):
+        raise _Unsupported
+    gaps = _gaps(parent)
+    skip = len(gaps[index + 1] + write_marked(parent.children[index + 1]))
+    tail = before[skip:]
+    if not after.endswith(tail):
+        raise _Unsupported
+    changed = after[: len(after) - len(tail)]
+    try:
+        holder = read("(X" + changed + ")", CURRENT["rules"])
+    except ValueError as error:
+        raise _Unsupported from error
+    held = _gaps(holder)
+    if len(holder.children) != 1 or not isinstance(holder.children[0], Marked) or held[-1]:
+        raise _Unsupported
+    parent.children[index + 1] = holder.children[0]
+    gaps[index + 1] = held[0]
+    parent.spacing = None if gaps == [" "] * (len(gaps) - 1) + [""] else gaps
 
 
 def _gaps(node: Marked) -> list[str]:
@@ -207,17 +250,17 @@ def _gaps(node: Marked) -> list[str]:
     return [" "] * len(node.children) + [""]
 
 
-def _first_pending(
-    node: Marked, parent: Marked | None = None, index: int = 0
-) -> tuple[Marked, Marked | None, int] | None:
-    """The first `<...>` node in line order, with its parent and index."""
-    if node.open == "<":
-        return node, parent, index
+def _first_pending(node: Marked, path: list[tuple[Marked, int]]) -> list[tuple[Marked, int]] | None:
+    """The path to the first `<...>` node below `node` in line order."""
     for i, child in enumerate(node.children):
         if isinstance(child, Marked):
-            found = _first_pending(child, node, i)
+            path.append((node, i))
+            if child.open == "<":
+                return path
+            found = _first_pending(child, path)
             if found is not None:
                 return found
+            path.pop()
     return None
 
 
