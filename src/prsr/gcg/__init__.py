@@ -155,12 +155,25 @@ def stages(
     in `prsr.gcg.structural.REPLACEMENTS`; `{}` applies every original
     regex. `observer` is called after every rule of steps 2 to 4. The last
     element is `reannotate(line)`.
+
+    By default the top-down pass of the annotation walks the tree
+    (`prsr.gcg.transforms.rules_top_down`) with the rules in
+    `prsr.gcg.top_down.REPLACEMENTS`. With `replacements` or `observer`
+    given, it runs as the regex script on the whole line, unless
+    `replacements` has a `"top_down"` entry, which is then used for it.
     """
     text = State(line + "\n", fixes.VARIABLES, "fixes", _for("fixes", replacements), observer)
     fixes.fix(text)
     fixed = text.text
     text = State(fixed, rules.VARIABLES, "rules", _for("rules", replacements), observer)
-    rules.annotate(text)
+    if (replacements is None and observer is None) or (replacements and "top_down" in replacements):
+        rules.bottom_up(text)
+        down = None if replacements is None else replacements["top_down"]
+        line = transforms.rules_top_down(text.text, down, observer)
+        text = State(line, rules.VARIABLES, "rules", {}, observer)
+        rules.finish(text)
+    else:
+        rules.annotate(text)
     annotated = text.text
     final = move_operators(fail_tree(kill_unaries(annotated, replacements, observer)))
     return fixed.rstrip("\n"), annotated.rstrip("\n"), final.rstrip("\n")

@@ -126,6 +126,7 @@ def _rules(line: str):
     from collections import Counter
 
     from prsr.gcg.structural import REPLACEMENTS
+    from prsr.gcg.top_down import REPLACEMENTS as TOP_DOWN
 
     counts: Counter = Counter()
     disagreements = []
@@ -140,7 +141,7 @@ def _rules(line: str):
         if outcome == "disagreed":
             disagreements.append((script, key, before.rstrip("\n"), mine, theirs))
 
-    stages(line, checked(REPLACEMENTS, report), observer)
+    stages(line, checked({**REPLACEMENTS, "top_down": TOP_DOWN}, report), observer)
     return counts, disagreements
 
 
@@ -155,6 +156,7 @@ def rules(paths: Paths, section: str, processes: int = 8) -> int:
     from collections import Counter
 
     from prsr.gcg.structural import REPLACEMENTS
+    from prsr.gcg.top_down import REPLACEMENTS as TOP_DOWN
 
     source = Path(paths.gcg15 / f"wsj{section}.senttrees").read_text(encoding="utf-8").splitlines()
     counts: Counter = Counter()
@@ -166,7 +168,7 @@ def rules(paths: Paths, section: str, processes: int = 8) -> int:
             total += len(disagreements)
             examples += disagreements[: 3 - len(examples)]
     print(f"WSJ {section}: {len(source)} lines")
-    for script, replacements in REPLACEMENTS.items():
+    for script, replacements in {**REPLACEMENTS, "top_down": TOP_DOWN}.items():
         for key in replacements:
             agreed, declined, disagreed = (
                 counts[(script, key, o)] for o in ("agreed", "declined", "disagreed")

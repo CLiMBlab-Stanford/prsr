@@ -17,10 +17,15 @@ the reannotation moves onto tree transforms.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
+from prsr.gcg import rules, top_down
+from prsr.gcg.engine import CURRENT, Key, Marked, Observer, Replacement, read
+from prsr.gcg.engine import write as write_marked
+from prsr.gcg.perl import PerlString
 from prsr.trees import Tree
 
-__all__ = ["kill_unaries", "kill_unaries_line", "write"]
+__all__ = ["kill_unaries", "kill_unaries_line", "rules_top_down", "write"]
 
 
 def kill_unaries(tree: Tree) -> Tree:
@@ -92,3 +97,137 @@ def kill_unaries_line(text: str) -> str:
 
 
 _TOKEN = re.compile(r"\(|\)|[^\s()]+")
+
+
+# The top-down pass of annotate-gcg15.pl (prsr.gcg.rules.top_down).
+
+
+class _Unsupported(Exception):
+    """A state the top-down walk does not reproduce; the whole line goes to the regex pass."""
+
+
+def rules_top_down(
+    text: str,
+    replacements: Mapping[Key, Replacement] | None = None,
+    observer: Observer | None = None,
+) -> str:
+    """`prsr.gcg.rules.top_down` on one line, walking the tree instead of the line.
+
+    The traversal is done on a `prsr.gcg.engine.Marked` tree: the node to
+    visit next is found in the tree, and that node's rules
+    (`prsr.gcg.rules.top_down_node`) run as regexes on the line from the
+    current node to the end. Several rules have lookaheads, such as
+    `(?!.*<CC)`, that read past the current node into the nodes after it,
+    and one rule rewrites the next sibling's label, so the regexes see what
+    they see in the script; only the current node and its next sibling are
+    read back into the tree. If the walk meets a state it does not
+    reproduce, the regex pass runs on the whole line instead. The result is
+    the line as `rules.top_down` leaves it.
+
+    `replacements` maps rule keys to functions used instead of those rules
+    (by default `prsr.gcg.top_down.REPLACEMENTS`), and `observer` is called
+    after each rule, as in `prsr.gcg.stages`.
+    """
+    if replacements is None:
+        replacements = top_down.REPLACEMENTS
+    try:
+        return _top_down(text, replacements, observer)
+    except _Unsupported:
+        line = PerlString(text, rules.VARIABLES)
+        rules.top_down(line)
+        return line.text
+
+
+def _top_down(text: str, replacements, observer) -> str:
+    line = PerlString(text, rules.VARIABLES)
+    line.sub(r"^ *\((.*)\) *$", r"\^\1\^")
+    line.sub(r"\(", r"\[", g=True)
+    line.sub(r"\)", r"\]", g=True)
+    body = line.text.rstrip("\n")
+    end = line.text[len(body) :]
+    if body.count("^") != 2 or not body.startswith("^"):
+        raise _Unsupported
+    try:
+        root = read(body, CURRENT["rules"])
+    except ValueError as error:
+        raise _Unsupported from error
+    current, parent, index = root, None, 0
+    while current is not None:
+        sibling = None
+        if parent is not None and index + 1 < len(parent.children):
+            if isinstance(parent.children[index + 1], Marked):
+                sibling = parent.children[index + 1]
+        gaps = _gaps(parent) if parent is not None else None
+        line_text = write_marked(root)
+        begin = line_text.index("^")
+        after = line_text.index("^", begin + 1) + 1
+        skip = len(gaps[index + 1] + write_marked(sibling)) if sibling is not None else 0
+        tail = line_text[after + skip :]
+        state = top_down.NodeState(
+            line_text[begin:], rules.VARIABLES, "rules", replacements, observer
+        )
+        rules.top_down_node(state)
+        state.sub(r"\^(.*?)\^", r"\(\1\)")
+        if not state.text.endswith(tail):
+            raise _Unsupported
+        changed = state.text[: len(state.text) - len(tail)]
+        try:
+            holder = read("(X " + changed + ")", CURRENT["rules"])
+        except ValueError as error:
+            raise _Unsupported from error
+        parts = holder.children
+        if len(parts) != (2 if sibling is not None else 1) or not all(
+            isinstance(part, Marked) for part in parts
+        ):
+            raise _Unsupported
+        held = _gaps(holder)
+        if held[0] != " " or held[-1] != "":
+            raise _Unsupported
+        if parent is None:
+            root = parts[0]
+        else:
+            parent.children[index] = parts[0]
+            if sibling is not None:
+                parent.children[index + 1] = parts[1]
+                gaps[index + 1] = held[1]
+                parent.spacing = None if gaps == [" "] * (len(gaps) - 1) + [""] else gaps
+        found = _first_pending(root)
+        if found is None:
+            break
+        current, parent, index = found
+        if current.close != ">" or _has_angle(current):
+            raise _Unsupported
+        current.open = current.close = "^"
+    return write_marked(root) + end
+
+
+def _gaps(node: Marked) -> list[str]:
+    if node.spacing is not None:
+        return list(node.spacing)
+    return [" "] * len(node.children) + [""]
+
+
+def _first_pending(
+    node: Marked, parent: Marked | None = None, index: int = 0
+) -> tuple[Marked, Marked | None, int] | None:
+    """The first `<...>` node in line order, with its parent and index."""
+    if node.open == "<":
+        return node, parent, index
+    for i, child in enumerate(node.children):
+        if isinstance(child, Marked):
+            found = _first_pending(child, node, i)
+            if found is not None:
+                return found
+    return None
+
+
+def _has_angle(node: Marked) -> bool:
+    if "<" in node.label or ">" in node.label:
+        return True
+    for child in node.children:
+        if isinstance(child, str):
+            if "<" in child or ">" in child:
+                return True
+        elif child.open in "<>" or child.close in "<>" or _has_angle(child):
+            return True
+    return False
