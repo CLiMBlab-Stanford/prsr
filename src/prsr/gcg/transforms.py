@@ -152,6 +152,7 @@ def _top_down(text: str, replacements, observer) -> str:
     except ValueError as error:
         raise _Unsupported from error
     path: list[tuple[Marked, int]] = []  # (parent, index) from the root down to the current node
+    pending: list[list[tuple[Marked, int]]] = []  # paths to the nodes still to visit, last first
     current = root
     while True:
         near = _near(path)
@@ -181,15 +182,22 @@ def _top_down(text: str, replacements, observer) -> str:
                 raise _Unsupported
         elif after != near + far():
             _update_sibling(path, after, near + far())
-        if root.open == "<":
-            path, current = [], root
+        # The next node is the first `<...>` node in the line. Nodes before
+        # the current one are done, and new `<...>` nodes appear only inside
+        # it, so the pending nodes form a stack in line order.
+        if node.open == "<":
+            current = node  # sent back to be visited again
         else:
-            found = _first_pending(root, [])
-            if found is None:
+            found: list[list[tuple[Marked, int]]] = []
+            _pending(node, path, found)
+            pending.extend(reversed(found))
+            if not pending:
                 break
-            path = found
+            path = pending.pop()
             parent, index = path[-1]
             current = parent.children[index]
+            if not isinstance(current, Marked) or current.open != "<":
+                raise _Unsupported
         if current.close != ">" or _has_angle(current):
             raise _Unsupported
         current.open = current.close = "^"
@@ -250,18 +258,15 @@ def _gaps(node: Marked) -> list[str]:
     return [" "] * len(node.children) + [""]
 
 
-def _first_pending(node: Marked, path: list[tuple[Marked, int]]) -> list[tuple[Marked, int]] | None:
-    """The path to the first `<...>` node below `node` in line order."""
+def _pending(node: Marked, path: list[tuple[Marked, int]], found: list) -> None:
+    """Append the paths to the `<...>` nodes below `node`, outermost ones only, in line order."""
     for i, child in enumerate(node.children):
         if isinstance(child, Marked):
-            path.append((node, i))
+            child_path = [*path, (node, i)]
             if child.open == "<":
-                return path
-            found = _first_pending(child, path)
-            if found is not None:
-                return found
-            path.pop()
-    return None
+                found.append(child_path)
+            else:
+                _pending(child, child_path, found)
 
 
 def _has_angle(node: Marked) -> bool:
