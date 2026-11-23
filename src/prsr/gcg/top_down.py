@@ -715,6 +715,84 @@ def _gap_rule(prefix: str, options, tags: str, traces: tuple[str, ...]) -> Repla
     return rule
 
 
+_PASSIVE_TRACE = re.compile(r"\*(?:-[0-9]*)?\**")
+
+
+def _passive_traces(node: Marked) -> bool:
+    """Whether a node `[-NONE- w]` below `node` has a word `w` matching `\\*(?:-[0-9]*)?\\**`."""
+    for child in node.children:
+        if isinstance(child, Marked):
+            if (
+                child.open == "["
+                and child.close == "]"
+                and child.label == "-NONE-"
+                and len(child.children) == 1
+                and isinstance(child.children[0], str)
+                and (child.spacing is None or child.spacing == [" ", ""])
+                and _PASSIVE_TRACE.fullmatch(child.children[0])
+            ):
+                return True
+            if _passive_traces(child):
+                return True
+    return False
+
+
+@_guard
+def _passive(state: State) -> bool | None:
+    """Pass the `-v` passivization tag down to the first child containing a trace.
+
+    The regex takes the last child such that `-NONE-` starts nowhere
+    between the end of the tag and that child, which makes it the first
+    child holding an empty category; the child must not have the tag
+    already, must have a `-[fghjl]` tag in its label, and must contain a
+    `[-NONE- *...]` node.
+    """
+    node = state.tree()
+    if node.open != "^":
+        return False
+    if node.spacing is not None:
+        return None
+    label = node.label
+    offsets = []  # each child with the offset of the space before it in the node's text
+    position = 1 + len(label)
+    for child in node.children:
+        text = child if isinstance(child, str) else write(child)
+        offsets.append((child, position))
+        position += 1 + len(text)
+    text = (
+        "^" + label + "".join(" " + (c if isinstance(c, str) else write(c)) for c in node.children)
+    )
+    for end in range(len(label), -1, -1):
+        if not label.startswith("-v", end):
+            continue
+        for tag in _alternatives(label, end, [("-v", "- }")]):
+            after = 1 + end + len(tag)  # in `text`, which starts with `^`
+            for child, space in reversed(offsets):
+                if space < after:
+                    break
+                found = text.find("-NONE-", after + 1)
+                if 0 <= found < space:
+                    continue
+                if not isinstance(child, Marked) or child.open != "<":
+                    continue
+                if child.close != ">" or not child.children or tag in child.label:
+                    continue
+                cut = next(
+                    (
+                        i
+                        for i in range(len(child.label) - 1)
+                        if child.label[i] == "-" and child.label[i + 1] in "fghjl"
+                    ),
+                    None,
+                )
+                if cut is None or not _passive_traces(child):
+                    continue
+                child.label = child.label[:cut] + tag + child.label[cut:]
+                state.set_tree(node, state._current)
+                return True
+    return False
+
+
 _GAPS = [
     _gap_rule("iN", ["-g{V-rN}", "-g{C-rN}"], "fghjlpi", ("T", "ICH", "INTERNAL")),
     _gap_rule("iN", [("-g", "- ")], "fghjlpi", ("T", "ICH", "INTERNAL")),
@@ -900,6 +978,9 @@ def run_node(state: State) -> None:
             break
 
 
-if not all(key[1].endswith(r"\][^>]*)>(.*)\^") for key in _D[:5]):
+if (
+    not all(key[1].endswith(r"\][^>]*)>(.*)\^") for key in _D[:5])
+    or "(-v[^- \\}]*)" not in _D[5][1]
+):
     raise ValueError("section D of top_down_node changed")
-REPLACEMENTS = {**REPLACEMENTS, **dict(zip(_D[:5], _GAPS, strict=True))}
+REPLACEMENTS = {**REPLACEMENTS, **dict(zip(_D[:5], _GAPS, strict=True)), _D[5]: _passive}

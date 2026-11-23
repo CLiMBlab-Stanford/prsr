@@ -44,3 +44,28 @@ def test_gap_rules_tag_the_last_matching_child_first():
     rule = top_down.REPLACEMENTS[top_down._D[3]]
     assert rule(state)
     assert state.text == "^S-gN-1-fS <NP-fX [-NONE- *T*-1]> <NP-gN-1-fY [-NONE- *T*-1]>^"
+
+
+PASSIVE = [
+    "^V-aN-v-fVP <VBN-fX told> <NP-fY [-NONE- *-1]> <S-fZ [NP [-NONE- *-1]]>^",
+    "^V-aN-vN-fVP <NP-fX [-NONE- *]> <PP-fY [-NONE- *-2]>^",
+    "^V-aN-v-fVP <PP-fX [-NONE- *T*-3]> <NP-fY [-NONE- *-4]>^",
+    "^V-aN-v-fVP <NP-v-fX [-NONE- *-1]> <NP-fY [-NONE- *-1]>^",
+    "^V-aN-v-fVP <NP [-NONE- *]>^",
+    "^V-aN-v-fVP <NP-fX [-NONE-  *]>^",
+    "^V-aN-v-fVP <NP-fX [-NONE- ***]>^",
+    "^V-aN-v-fVP <NP-fX [-NONE- *-]> <NP-fY w>^",
+    "^V-aN-v}-fVP <NP-fX [-NONE- *]>^",
+    "^V-aN-fVP <NP-fX [-NONE- *]>^",
+]
+
+
+@pytest.mark.parametrize("text", PASSIVE)
+def test_passive_rule_matches_its_regex(text):
+    key = top_down._D[5]
+    mine = _state(text)
+    result = top_down.REPLACEMENTS[key](mine)
+    theirs = _state(text)
+    expected = theirs.legacy(key)
+    assert result is not None
+    assert (result, mine.text) == (expected, theirs.text)
