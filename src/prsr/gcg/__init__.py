@@ -36,7 +36,7 @@ import re
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 
-from prsr.gcg import fixes, rules
+from prsr.gcg import fixes, rules, structural
 from prsr.gcg.engine import Key, Observer, Replacement, State
 from prsr.gcg.trees import Category, Feature, map_labels, parse, relabel
 
@@ -87,14 +87,14 @@ def ptb_lines(text: str) -> list[str]:
 
 def kill_unaries(
     text: str,
-    replacements: Mapping[Key, Replacement] | None = None,
+    replacements: Mapping[str, Mapping[Key, Replacement]] | None = None,
     observer: Observer | None = None,
 ) -> str:
     """`killUnaries.pl -l`: collapse unary branches above lexical chains, drop empties.
 
-    `replacements` and `observer` are passed to `prsr.gcg.engine.State`.
+    `replacements` and `observer` are as for `stages`.
     """
-    line = State(text, None, "kill_unaries", replacements, observer)
+    line = State(text, None, "kill_unaries", _for("kill_unaries", replacements), observer)
     line.sub(r"\~", "!tilde!", g=True)
     line.sub(r"[\[\]]", "!", g=True)
     while line.search(r"\([^\(\)]*\)"):
@@ -136,23 +136,34 @@ def reannotate(line: str) -> str:
 
 def stages(
     line: str,
-    replacements: Mapping[Key, Replacement] | None = None,
+    replacements: Mapping[str, Mapping[Key, Replacement]] | None = None,
     observer: Observer | None = None,
 ) -> tuple[str, str, str]:
     """The line after the fixes (step 2), the annotation (step 3), and step 6, without newlines.
 
-    `replacements` and `observer` are passed to the `prsr.gcg.engine.State`
-    of every step that rewrites the line with rules (steps 2 to 4). With
-    neither, the last element is `reannotate(line)`.
+    `replacements` maps a script name (`"fixes"`, `"rules"`, or
+    `"kill_unaries"`) to the functions used instead of that script's rules,
+    by rule key (see `prsr.gcg.engine`). It defaults to the structural rules
+    in `prsr.gcg.structural.REPLACEMENTS`; `{}` applies every original
+    regex. `observer` is called after every rule of steps 2 to 4. The last
+    element is `reannotate(line)`.
     """
-    text = State(line + "\n", fixes.VARIABLES, "fixes", replacements, observer)
+    text = State(line + "\n", fixes.VARIABLES, "fixes", _for("fixes", replacements), observer)
     fixes.fix(text)
     fixed = text.text
-    text = State(fixed, rules.VARIABLES, "rules", replacements, observer)
+    text = State(fixed, rules.VARIABLES, "rules", _for("rules", replacements), observer)
     rules.annotate(text)
     annotated = text.text
     final = move_operators(fail_tree(kill_unaries(annotated, replacements, observer)))
     return fixed.rstrip("\n"), annotated.rstrip("\n"), final.rstrip("\n")
+
+
+def _for(
+    script: str, replacements: Mapping[str, Mapping[Key, Replacement]] | None
+) -> Mapping[Key, Replacement]:
+    if replacements is None:
+        replacements = structural.REPLACEMENTS
+    return replacements.get(script, {})
 
 
 def move_operators(line: str) -> str:

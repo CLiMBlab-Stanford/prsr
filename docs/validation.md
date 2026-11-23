@@ -12,12 +12,15 @@ python -m prsr.validation --help              # the commands, in pipeline order
 python -m prsr.validation gcg15-reference 23
 python -m prsr.validation gcg15-compare 23
 python -m prsr.validation gcg15-states 23
+python -m prsr.validation gcg15-rules 23
 ```
 
 `gcg15-compare` compares prsr's fixed, annotated, and final lines with the
 reference stages. `gcg15-states` checks that every intermediate line the
 gcg15 rules see reads back exactly as a `prsr.gcg.engine.Marked` tree, which
-structural rules rely on.
+structural rules rely on. `gcg15-rules` runs each rule in
+`prsr.gcg.structural` and the regex it replaces on every state, reports any
+disagreement, and lists the regex rules that never fire.
 
 | Variable | Meaning |
 | --- | --- |

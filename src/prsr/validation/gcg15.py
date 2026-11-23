@@ -6,7 +6,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from prsr.gcg import stages
-from prsr.gcg.engine import CURRENT, read, write
+from prsr.gcg.engine import CURRENT, checked, read, write
 from prsr.validation import Paths, run
 
 STAGES = (("fixed", ".fixed.senttrees"), ("annotated", ".annotated"), ("final", ".gcg15.senttrees"))
@@ -119,3 +119,67 @@ def states(paths: Paths, section: str, processes: int = 8) -> int:
         for reason, body in examples:
             print(f"  {reason}: {body[:200]}")
     return bad
+
+
+def _rules(line: str):
+    """Rule counts and structural-rule disagreements for one line."""
+    from collections import Counter
+
+    from prsr.gcg.structural import REPLACEMENTS
+
+    counts: Counter = Counter()
+    disagreements = []
+
+    def observer(state, key, before, result):
+        counts[(state.script, key, "tried")] += 1
+        counts[(state.script, key, "fired")] += bool(result)
+
+    def report(script, key, before, mine, theirs):
+        outcome = "declined" if mine is None else "agreed" if mine == theirs else "disagreed"
+        counts[(script, key, outcome)] += 1
+        if outcome == "disagreed":
+            disagreements.append((script, key, before.rstrip("\n"), mine, theirs))
+
+    stages(line, checked(REPLACEMENTS, report), observer)
+    return counts, disagreements
+
+
+def rules(paths: Paths, section: str, processes: int = 8) -> int:
+    """Check the structural rules against the regexes on every state of one section.
+
+    Prints, for each structural rule, how often it agreed with its regex,
+    declined (leaving the case to the regex), or disagreed, with up to three
+    disagreements, and lists the regex rules that never fired. Returns the
+    number of disagreements.
+    """
+    from collections import Counter
+
+    from prsr.gcg.structural import REPLACEMENTS
+
+    source = Path(paths.gcg15 / f"wsj{section}.senttrees").read_text(encoding="utf-8").splitlines()
+    counts: Counter = Counter()
+    examples = []
+    total = 0
+    with ProcessPoolExecutor(processes) as pool:
+        for found, disagreements in pool.map(_rules, source, chunksize=16):
+            counts.update(found)
+            total += len(disagreements)
+            examples += disagreements[: 3 - len(examples)]
+    print(f"WSJ {section}: {len(source)} lines")
+    for script, replacements in REPLACEMENTS.items():
+        for key in replacements:
+            agreed, declined, disagreed = (
+                counts[(script, key, o)] for o in ("agreed", "declined", "disagreed")
+            )
+            print(
+                f"  {script} {key[1][:60]!r}: {agreed} agreed, {declined} declined, {disagreed} disagreed"
+            )
+    for script, key, before, mine, theirs in examples:
+        print(f"  disagreement in {script} {key[1][:60]!r}\n    before {before[:200]}")
+        print(f"    mine   {mine!r:.200}\n    regex  {theirs!r:.200}")
+    keys = {(s, k) for s, k, _ in counts}
+    never = sorted((s, k) for s, k in keys if counts[(s, k, "fired")] == 0)
+    print(f"  {len(never)} of {len(keys)} rules tried never fired:")
+    for script, key in never:
+        print(f"    {script} {key[0]} {key[1][:100]!r}")
+    return total

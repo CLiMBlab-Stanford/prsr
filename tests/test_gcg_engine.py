@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from prsr.gcg import ARTICLE, ptb_lines, reannotate, stages
-from prsr.gcg.engine import CURRENT, Marked, State, read, write
+from prsr.gcg.engine import CURRENT, Marked, State, checked, read, write
 
 DATA = Path(__file__).parent / "data" / "gcg"
 LINES = [ARTICLE, *ptb_lines((DATA / "trees.mrg").read_text())]
@@ -65,12 +65,41 @@ def test_replacements_and_observer():
     assert seen == [(key, "(A (B x))\n", True)]
 
 
+def test_a_declining_replacement_falls_back_to_the_regex():
+    key = ("sub", r"\(B", r"\(C", False)
+    state = State("(A (B x))\n", None, "rules", {key: lambda state: None})
+    assert state.sub(r"\(B", r"\(C") and state.text == "(A (C x))\n"
+
+
+def test_current_node():
+    state = State("(A [B x] ^C y^)\n", None, "rules")
+    node, parent, index = state.current()
+    assert node.label == "C" and parent.label == "A" and index == 1
+
+
+def test_checked_reports_disagreements():
+    key = ("sub", r"\(B", r"\(C", False)
+
+    def wrong(state):
+        state.text = "(A (D x))\n"
+        return True
+
+    reports = []
+    wrapped = checked({"rules": {key: wrong}}, lambda *a: reports.append(a))
+    state = State("(A (B x))\n", None, "rules", wrapped["rules"])
+    assert state.sub(r"\(B", r"\(C") and state.text == "(A (C x))\n"
+    assert reports == [("rules", key, "(A (B x))\n", (True, "(A (D x))\n"), (True, "(A (C x))\n"))]
+
+
 def test_legacy_replacements_reproduce_the_pipeline():
     keys = set()
     for line in LINES:
-        stages(line, observer=lambda state, key, before, result: keys.add(key))
-    replacements = {key: (lambda state, key=key: state.legacy(key)) for key in keys}
+        stages(line, {}, lambda state, key, before, result: keys.add((state.script, key)))
+    replacements = {}
+    for script, key in keys:
+        replacements.setdefault(script, {})[key] = lambda state, key=key: state.legacy(key)
     assert [stages(line, replacements)[2] for line in LINES] == EXPECTED
+    assert [stages(line, {})[2] for line in LINES] == EXPECTED
     assert [reannotate(line) for line in LINES] == EXPECTED
 
 

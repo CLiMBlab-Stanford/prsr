@@ -40,8 +40,12 @@ CURRENT = {"fixes": ("{", "}"), "rules": ("^", "^"), "kill_unaries": ("~", "~")}
 Key = tuple[str, str, str, bool]
 """A rule's identity: `("sub", pattern, replacement, g)` or `("search", pattern, "", False)`."""
 
-Replacement = Callable[["State"], bool]
-"""A function used in place of a rule; it returns what the rule would return."""
+Replacement = Callable[["State"], "bool | None"]
+"""A function used in place of a rule.
+
+It returns what the rule would return, or `None`, without changing the
+state, to have the original rule applied instead.
+"""
 
 Observer = Callable[["State", Key, str, bool], None]
 """Called after each rule with the state, the rule's key, the line before it, and its result."""
@@ -169,6 +173,7 @@ class State(PerlString):
         self.script = script
         self.replacements = replacements or {}
         self.observer = observer
+        self._tree: tuple[str, Marked] | None = None
 
     def sub(self, pattern: str, replacement: str, g: bool = False) -> bool:
         return self._apply(("sub", pattern, replacement, g))
@@ -186,15 +191,80 @@ class State(PerlString):
     def _apply(self, key: Key) -> bool:
         before = self.text
         found = self.replacements.get(key)
-        result = found(self) if found is not None else self.legacy(key)
+        result = found(self) if found is not None else None
+        if result is None:
+            result = self.legacy(key)
         if self.observer is not None:
             self.observer(self, key, before, result)
         return result
 
     def tree(self) -> Marked:
-        """The line as a `Marked` tree; raises `ValueError` if it is not one."""
-        return read(self.text.rstrip("\n"), CURRENT[self.script])
+        """The line as a `Marked` tree; raises `ValueError` if it is not one.
+
+        The tree is cached until the line changes, so the same object can be
+        returned again. Change it only on the way to `set_tree`.
+        """
+        if self._tree is None or self._tree[0] != self.text:
+            self._tree = (self.text, read(self.text.rstrip("\n"), CURRENT[self.script]))
+        return self._tree[1]
 
     def set_tree(self, tree: Marked) -> None:
         """Replace the line by `tree`, keeping its trailing newline."""
         self.text = write(tree) + self.text[len(self.text.rstrip("\n")) :]
+        self._tree = (self.text, tree)
+
+    def current(self) -> tuple[Marked, Marked | None, int]:
+        """The current node, its parent (`None` for the root), and its index in the parent.
+
+        Raises `ValueError` if the line is not a tree or has no current node.
+        """
+        mark = CURRENT[self.script][0]
+        stack: list[tuple[Marked, Marked | None, int]] = [(self.tree(), None, 0)]
+        while stack:
+            node, parent, index = stack.pop()
+            if node.open == mark:
+                return node, parent, index
+            for i in range(len(node.children) - 1, -1, -1):
+                child = node.children[i]
+                if isinstance(child, Marked):
+                    stack.append((child, node, i))
+        raise ValueError("no current node")
+
+
+Report = Callable[[str, Key, str, "tuple[bool, str] | None", "tuple[bool, str]"], None]
+"""Called by `checked` with the script, the rule key, the line before, what the
+replacement gave (`None` if it declined), and what the regex gave."""
+
+
+def checked(
+    replacements: Mapping[str, Mapping[Key, Replacement]], report: Report
+) -> dict[str, dict[Key, Replacement]]:
+    """Wrap replacements so that each call is compared with the original rule.
+
+    Each wrapped replacement runs on the state, then the original rule runs on
+    the same line, and `report` receives both outcomes as (return value,
+    line). The state continues with the original rule's outcome, so one
+    wrong replacement does not affect the checks after it. An exception in a
+    replacement is reported as a return value of its class name.
+    """
+
+    def wrap(script: str, key: Key, replacement: Replacement) -> Replacement:
+        def run(state: State) -> bool:
+            before = state.text
+            try:
+                result = replacement(state)
+                mine = None if result is None else (result, state.text)
+            except Exception as error:  # noqa: BLE001 - reported, then the regex decides
+                mine = (type(error).__name__, state.text)
+            state.text = before
+            state._tree = None
+            theirs = (state.legacy(key), state.text)
+            report(script, key, before, mine, theirs)
+            return theirs[0]
+
+        return run
+
+    return {
+        script: {key: wrap(script, key, fn) for key, fn in rules.items()}
+        for script, rules in replacements.items()
+    }

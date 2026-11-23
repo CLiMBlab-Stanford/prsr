@@ -34,8 +34,11 @@ these types. The module is provisional and may change in a minor release.
 `stages(line)` returns the line after the repairs, after the gcg15 rules,
 and at the end, as `reannotate` computes them. Its `replacements` and
 `observer` arguments, and the `prsr.gcg.engine` module they come from, let
-a rule be traced or replaced by a function on the tree. They are
-provisional too.
+a rule be traced or replaced by a function on the tree. By default,
+`stages` and `reannotate` use the structural rules in
+`prsr.gcg.structural`, each checked against the regex it replaces on all of
+WSJ; `stages(line, {})` applies only the original regexes. These modules and
+arguments are provisional too.
 
 `GCG15_VERSION` increments whenever `reannotate` would give any tree a
 different result. `ARTICLE` is the line ModelBlocks writes before the trees
