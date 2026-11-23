@@ -19,8 +19,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
-from prsr.gcg import rules, top_down
-from prsr.gcg.engine import CURRENT, Key, Marked, Observer, Replacement, read
+from prsr.gcg import rules, structural, top_down
+from prsr.gcg.engine import CURRENT, Key, Marked, Observer, Replacement, State, read
 from prsr.gcg.engine import write as write_marked
 from prsr.gcg.perl import PerlString
 from prsr.trees import Tree
@@ -274,3 +274,103 @@ def _has_angle(node: Marked) -> bool:
         elif child.open in "<>" or child.close in "<>" or _has_angle(child):
             return True
     return False
+
+
+# The bottom-up passes of annotate-gcg15.pl (prsr.gcg.rules.bottom_up_pass).
+
+_FAR_BOTTOM_UP: dict = {}
+
+
+def rules_bottom_up(
+    text: str,
+    node_rules,
+    replacements: Mapping[Key, Replacement] | None = None,
+    observer: Observer | None = None,
+) -> str:
+    """`prsr.gcg.rules.bottom_up_pass(line, node_rules)` on one line, walking the tree.
+
+    Each node is visited after its children, as the script's search for the
+    first innermost unvisited node visits them. `node_rules` runs on a
+    `prsr.gcg.top_down.NodeState` holding the node and the closing
+    brackets after it; the rules of `node_rules` that can read further get
+    the rest of the line. Then every `<...>` node inside the node becomes
+    `[...]` and the node is marked visited, as the script does. If a rule
+    leaves brackets of different kinds paired, which one rule of the first
+    pass can, or the walk meets another state it does not reproduce, the
+    regex pass runs on the whole line instead. `replacements` (by default
+    the guards in `prsr.gcg.structural.REPLACEMENTS["rules"]`) and
+    `observer` are as for `rules_top_down`.
+    """
+    if replacements is None:
+        replacements = structural.REPLACEMENTS["rules"]
+    far = _FAR_BOTTOM_UP.get(node_rules)
+    if far is None:
+        far = _FAR_BOTTOM_UP[node_rules] = top_down.far_keys(node_rules)
+    try:
+        return _bottom_up(text, node_rules, replacements, observer, far)
+    except _Unsupported:
+        line = State(text, rules.VARIABLES, "rules", replacements, observer)
+        rules.bottom_up_pass(line, node_rules)
+        return line.text
+
+
+def _bottom_up(text: str, node_rules, replacements, observer, far_keys) -> str:
+    body = text.rstrip("\n")
+    end = text[len(body) :]
+    if re.search(r"[^\S ]|[\^<>\[\]]", body):
+        raise _Unsupported
+    try:
+        root = read(body, CURRENT["rules"])
+    except ValueError as error:
+        raise _Unsupported from error
+    path: list[tuple[Marked, int]] = []
+
+    def visit(node: Marked) -> Marked:
+        for i, child in enumerate(node.children):
+            if isinstance(child, Marked):
+                if child.open != "(" or child.close != ")":
+                    raise _Unsupported
+                path.append((node, i))
+                node.children[i] = visit(child)
+                path.pop()
+        node.open = node.close = "^"
+        near = _near(path)
+        seen: list[str] = []
+
+        def far() -> str:
+            if not seen:
+                seen.append(_rest(path)[len(near) :])
+            return seen[0]
+
+        state = top_down.NodeState(node, near, far, replacements, observer, far_keys)
+        try:
+            node_rules(state)
+            new = state.tree()
+        except ValueError as error:
+            raise _Unsupported from error
+        if new.open != "^" or state._end != (near + far() if state.extended else near):
+            raise _Unsupported
+        _close_inner(new)
+        new.open, new.close = "<", ">"
+        return new
+
+    root = visit(root)
+    _parenthesize(root)
+    return write_marked(root) + end
+
+
+def _close_inner(node: Marked) -> None:
+    """Turn every `<...>` node below `node` into `[...]`; `_Unsupported` on mismatched brackets."""
+    for child in node.children:
+        if isinstance(child, Marked):
+            if (child.open, child.close) not in (("<", ">"), ("[", "]")):
+                raise _Unsupported
+            child.open, child.close = "[", "]"
+            _close_inner(child)
+
+
+def _parenthesize(node: Marked) -> None:
+    node.open, node.close = "(", ")"
+    for child in node.children:
+        if isinstance(child, Marked):
+            _parenthesize(child)

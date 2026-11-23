@@ -115,7 +115,16 @@ _FIXES: dict[Key, Replacement] = _literal_guards(fixes.fix, fixes.VARIABLES)
 # annotate-gcg15.pl (prsr.gcg.rules), its category normalization and two
 # bottom-up passes. The current node is ^...^.
 
-_RULES: dict[Key, Replacement] = _literal_guards(rules.bottom_up, rules.VARIABLES)
+_RULES: dict[Key, Replacement] = {
+    key: guard
+    for function in (
+        rules.normalize,
+        rules.bottom_up_pass,
+        rules.bottom_up_first,
+        rules.bottom_up_second,
+    )
+    for key, guard in _literal_guards(function, rules.VARIABLES).items()
+}
 
 REPLACEMENTS: Mapping[str, Mapping[Key, Replacement]] = {
     "fixes": _FIXES,

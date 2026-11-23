@@ -55,6 +55,13 @@ def top_down(tree: PerlString) -> None:
 
 def bottom_up(tree: PerlString) -> None:
     """The category normalization and the two bottom-up passes of `annotate-gcg15.pl`."""
+    normalize(tree)
+    bottom_up_pass(tree, bottom_up_first)
+    bottom_up_pass(tree, bottom_up_second)
+
+
+def normalize(tree: PerlString) -> None:
+    """The category normalization at the start of `annotate-gcg15.pl`."""
 
     #### category normalization
     # root category
@@ -91,26 +98,14 @@ def bottom_up(tree: PerlString) -> None:
     # $RCONJCODA is VARIABLES['RCONJCODA']
     # $VARCONJCODA is VARIABLES['VARCONJCODA']
     ## for each constituent...
+
+
+def bottom_up_pass(tree: PerlString, node_rules) -> None:
+    """One bottom-up pass of `annotate-gcg15.pl`: `node_rules` at each node, children first."""
     while tree.search(r"\([^\(\)]*\)"):
         ## convert outer parens to braces...
         tree.sub(r"\(([^\(\)]*)\)", r"\^\1\^")
-        #################### ADD SED RULES HERE: apply rules to angles (children) within braces (consituent)...
-        # debug($step++, "   $_");
-        # turn conj of null-subj-S's with null subj into null-subj-S with conj of VP's
-        tree.sub(
-            r"\^S([^ ]*) <S(?:[-=][^ ]*)? (\[NP[^ ]* \[-NONE- [^\]]*\]\]) ([^>]*)> (.*<CC[^>]*>.*) <S(?:[-=][^ ]*)? \2 ([^>]*)>\^",
-            r"\^S\1 \2 <VP \3 \4 \5>\^",
-        )
-        # turn mod of null-subj-S into null-subj-S with mod of VP
-        tree.sub(
-            r"\^S(?!(?:-f)?[A-Z])([^ ]*) (<.*) (<NP[^ ]* \[-NONE- [^\]]*\]>) (<VP.*)\^",
-            r"\^S\1 \3 \2 \4\^",
-        )
-        #### merge subj of obj ctrl into S  # (NP-1 (NNP Edison) ) (S  (NP-SBJ (-NONE- *-1) )
-        tree.sub(
-            r"\^(.*) <NP(-[0-9]+) (.*)> <S([^ ]*) \[NP-SBJ \[-NONE- \*\2\]\] (.*)>\^",
-            r"\^\1 \[S\4 \[NP-SBJ\2 \3\] \5\]\^",
-        )
+        node_rules(tree)
         ####################
         ## convert inner angles (if any) to bracks...
         while tree.sub(r"(\^[^\^]*)<([^<>]*)>", r"\1\[\2\]"):
@@ -123,101 +118,102 @@ def bottom_up(tree: PerlString) -> None:
     ## translate to parens again...
     tree.sub(r"\[", r"\(", g=True)
     tree.sub(r"\]", r"\)", g=True)
-    ######################################################################
-    ## I. BOTTOM-UP: PROPAGATE LEX CAT UP TO S NODE
-    ## for each constituent...
-    while tree.search(r"\([^\(\)]*\)"):
-        ## convert outer parens to braces...
-        tree.sub(r"\(([^\(\)]*)\)", r"\^\1\^")
-        #################### ADD SED RULES HERE: apply rules to angles (children) within braces (consituent)...
-        #### merge subj of obj ctrl into S  # (NP-1 (NNP Edison) ) (S  (NP-SBJ (-NONE- *-1) )
+
+
+def bottom_up_first(tree: PerlString) -> None:
+    """The rules of the first bottom-up pass for the current node `^...^`."""
+    #################### ADD SED RULES HERE: apply rules to angles (children) within braces (consituent)...
+    # debug($step++, "   $_");
+    # turn conj of null-subj-S's with null subj into null-subj-S with conj of VP's
+    tree.sub(
+        r"\^S([^ ]*) <S(?:[-=][^ ]*)? (\[NP[^ ]* \[-NONE- [^\]]*\]\]) ([^>]*)> (.*<CC[^>]*>.*) <S(?:[-=][^ ]*)? \2 ([^>]*)>\^",
+        r"\^S\1 \2 <VP \3 \4 \5>\^",
+    )
+    # turn mod of null-subj-S into null-subj-S with mod of VP
+    tree.sub(
+        r"\^S(?!(?:-f)?[A-Z])([^ ]*) (<.*) (<NP[^ ]* \[-NONE- [^\]]*\]>) (<VP.*)\^",
+        r"\^S\1 \3 \2 \4\^",
+    )
+    #### merge subj of obj ctrl into S  # (NP-1 (NNP Edison) ) (S  (NP-SBJ (-NONE- *-1) )
+    tree.sub(
+        r"\^(.*) <NP(-[0-9]+) (.*)> <S([^ ]*) \[NP-SBJ \[-NONE- \*\2\]\] (.*)>\^",
+        r"\^\1 \[S\4 \[NP-SBJ\2 \3\] \5\]\^",
+    )
+
+
+def bottom_up_second(tree: PerlString) -> None:
+    """The rules of the second bottom-up pass (section I) for the current node `^...^`."""
+    #################### ADD SED RULES HERE: apply rules to angles (children) within braces (consituent)...
+    #### merge subj of obj ctrl into S  # (NP-1 (NNP Edison) ) (S  (NP-SBJ (-NONE- *-1) )
+    (
         (
-            (
-                tree.sub(
-                    r"\^(.*) <NP(-[0-9]+) (.*)> <S(-[^ ]*) \[NP-SBJ \[-NONE- \*\2\]\] (.*)>\^",
-                    r"<\1 \[S\4 \[NP-SBJ\2 \3\] \5\]>",
-                )
-                and tree.set("j", 0.5)
-            )  # propagate V up to VP node to determine VP/IP/BP/LP/AP...
-            or tree.sub(
-                r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?:(?!<VB|<TO).)*<(?:VB[ZDP]|MD).*)\^",
-                r"\^VP-TOBEVP\1 \2\^",
+            tree.sub(
+                r"\^(.*) <NP(-[0-9]+) (.*)> <S(-[^ ]*) \[NP-SBJ \[-NONE- \*\2\]\] (.*)>\^",
+                r"<\1 \[S\4 \[NP-SBJ\2 \3\] \5\]>",
             )
-            and False
+            and tree.set("j", 0.5)
+        )  # propagate V up to VP node to determine VP/IP/BP/LP/AP...
+        or tree.sub(
+            r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?:(?!<VB|<TO).)*<(?:VB[ZDP]|MD).*)\^",
+            r"\^VP-TOBEVP\1 \2\^",
         )
-        tree.sub(
-            r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?:(?!<VB|<TO).)*<TO.*)\^", r"\^VP-TOBEIP\1 \2\^"
-        )
-        tree.sub(
-            r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?:(?!<VB|<TO).)*<VB .*)\^", r"\^VP-TOBEBP\1 \2\^"
-        )
-        tree.sub(
-            r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?:(?!<VB|<TO).)*<VB[GN].*)\^", r"\^VP-TOBEAP\1 \2\^"
-        )
-        # propagate TOBE.P VP up through VP conj...
-        tree.sub(
-            r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? (.*<VP[^ ]*-TOBE([VIBLA])P.*<CC.*)\^",
-            r"\^VP-TOBE\3P\1 \2\^",
-        )
-        tree.sub(
-            r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? (.*<CC.*<VP[^ ]*-TOBE([VIBLA])P.*)\^",
-            r"\^VP-TOBE\3P\1 \2\^",
-        )
-        # propagate first TOBE.P VP up through VP mod...
-        tree.sub(
-            r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? (.*?<VP[^ ]*-TOBE([VIBLA])P.*)\^",
-            r"\^VP-TOBE\3P\1 \2\^",
-        )
-        # propagate empty VP as TOBEVP
-        tree.sub(r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? (<-NONE-[^>]*>)\^", r"\^VP-TOBEVP\1 \2\^")
-        # propagate random VP as TOBEAP
-        tree.sub(r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?!.*<VP.*\^).*)\^", r"\^VP-TOBEAP\1 \2\^")
-        # propagate PRD XP as TOBEAS
-        tree.sub(
-            r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? ((?:(?!<VP).)*.*<[^ ]*-PRD.*)\^",
-            r"\^S-TOBEAS\1 \2\^",
-        )
-        # debug($step, ":( $_") ||
-        # propagate TOBE.P VP with empty NP up through S...
-        tree.sub(
-            r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-=]*)? ((?:(?!<VP).)*<NP[^ ]*-SBJ[^ ]* \[-NONE- \*[^A-Z ]*\]> (?:(?!<VP).)*<VP[^ ]*-TOBE([VIBLA])P.*)\^",
-            r"\^S-TOBE\3P\1 \2\^",
-        )
-        # s/\^S(?![^ ]*-TOBE|[^ ]*-NOM)([-=][^ ]*)? ((?:(?!<VP).)*)<NP[^ ]*-SBJ[^ ]* \[-NONE- \*[^A-Z ]*\]> ((?:(?!<VP).)*<VP[^ ]*-TOBE([VIBLA])P.*)\^/\^S-TOBE\4P\1 \2\3\^/;
-        # propagate TOBE.P VP up through S...
-        tree.sub(
-            r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? ((?:(?!<VP).)*.*<VP[^ ]*-TOBE([VIBLA])P.*)\^",
-            r"\^S-TOBE\3S\1 \2\^",
-        )
-        # propagate TOBE.S S up through S conj...
-        tree.sub(
-            r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? (.*<S[^ ]*-TOBE(..).*<CC.*)\^",
-            r"\^S-TOBE\3\1 \2\^",
-        )
-        tree.sub(
-            r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? (.*<CC.*<S[^ ]*-TOBE(..).*)\^",
-            r"\^S-TOBE\3\1 \2\^",
-        )
-        # propagate first TOBE.S S up through S mod...
-        tree.sub(
-            r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? (.*?<S[^ ]*-TOBE(..).*)\^", r"\^S-TOBE\3\1 \2\^"
-        )
-        # propagate empty S as TOBEVS
-        tree.sub(r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? (<-NONE-[^>]*>)\^", r"\^S-TOBEVS\1 \2\^")
-        # propagate random S as TOBEAS
-        tree.sub(r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? ((?!.*<VP.*\^).*)\^", r"\^S-TOBEAS\1 \2\^")
-        ####################
-        ## convert inner angles (if any) to bracks...
-        while tree.sub(r"(\^[^\^]*)<([^<>]*)>", r"\1\[\2\]"):
-            pass
-        ## convert outer braces to angles...
-        tree.sub(r"\^(.*)\^", r"<\1>")
-    ## finish up...
-    tree.sub("<", "[")
-    tree.sub(">", "]")
-    ## translate to parens again...
-    tree.sub(r"\[", r"\(", g=True)
-    tree.sub(r"\]", r"\)", g=True)
+        and False
+    )
+    tree.sub(r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?:(?!<VB|<TO).)*<TO.*)\^", r"\^VP-TOBEIP\1 \2\^")
+    tree.sub(r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?:(?!<VB|<TO).)*<VB .*)\^", r"\^VP-TOBEBP\1 \2\^")
+    tree.sub(
+        r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?:(?!<VB|<TO).)*<VB[GN].*)\^", r"\^VP-TOBEAP\1 \2\^"
+    )
+    # propagate TOBE.P VP up through VP conj...
+    tree.sub(
+        r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? (.*<VP[^ ]*-TOBE([VIBLA])P.*<CC.*)\^",
+        r"\^VP-TOBE\3P\1 \2\^",
+    )
+    tree.sub(
+        r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? (.*<CC.*<VP[^ ]*-TOBE([VIBLA])P.*)\^",
+        r"\^VP-TOBE\3P\1 \2\^",
+    )
+    # propagate first TOBE.P VP up through VP mod...
+    tree.sub(
+        r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? (.*?<VP[^ ]*-TOBE([VIBLA])P.*)\^",
+        r"\^VP-TOBE\3P\1 \2\^",
+    )
+    # propagate empty VP as TOBEVP
+    tree.sub(r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? (<-NONE-[^>]*>)\^", r"\^VP-TOBEVP\1 \2\^")
+    # propagate random VP as TOBEAP
+    tree.sub(r"\^VP(?![^ ]*-TOBE)([-=][^ ]*)? ((?!.*<VP.*\^).*)\^", r"\^VP-TOBEAP\1 \2\^")
+    # propagate PRD XP as TOBEAS
+    tree.sub(
+        r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? ((?:(?!<VP).)*.*<[^ ]*-PRD.*)\^",
+        r"\^S-TOBEAS\1 \2\^",
+    )
+    # debug($step, ":( $_") ||
+    # propagate TOBE.P VP with empty NP up through S...
+    tree.sub(
+        r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-=]*)? ((?:(?!<VP).)*<NP[^ ]*-SBJ[^ ]* \[-NONE- \*[^A-Z ]*\]> (?:(?!<VP).)*<VP[^ ]*-TOBE([VIBLA])P.*)\^",
+        r"\^S-TOBE\3P\1 \2\^",
+    )
+    # s/\^S(?![^ ]*-TOBE|[^ ]*-NOM)([-=][^ ]*)? ((?:(?!<VP).)*)<NP[^ ]*-SBJ[^ ]* \[-NONE- \*[^A-Z ]*\]> ((?:(?!<VP).)*<VP[^ ]*-TOBE([VIBLA])P.*)\^/\^S-TOBE\4P\1 \2\3\^/;
+    # propagate TOBE.P VP up through S...
+    tree.sub(
+        r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? ((?:(?!<VP).)*.*<VP[^ ]*-TOBE([VIBLA])P.*)\^",
+        r"\^S-TOBE\3S\1 \2\^",
+    )
+    # propagate TOBE.S S up through S conj...
+    tree.sub(
+        r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? (.*<S[^ ]*-TOBE(..).*<CC.*)\^",
+        r"\^S-TOBE\3\1 \2\^",
+    )
+    tree.sub(
+        r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? (.*<CC.*<S[^ ]*-TOBE(..).*)\^",
+        r"\^S-TOBE\3\1 \2\^",
+    )
+    # propagate first TOBE.S S up through S mod...
+    tree.sub(r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? (.*?<S[^ ]*-TOBE(..).*)\^", r"\^S-TOBE\3\1 \2\^")
+    # propagate empty S as TOBEVS
+    tree.sub(r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? (<-NONE-[^>]*>)\^", r"\^S-TOBEVS\1 \2\^")
+    # propagate random S as TOBEAS
+    tree.sub(r"\^S(?![^ ]*-TOBE)([-=][A-Z0-9\-]*)? ((?!.*<VP.*\^).*)\^", r"\^S-TOBEAS\1 \2\^")
 
 
 def top_down_node(tree: PerlString) -> None:

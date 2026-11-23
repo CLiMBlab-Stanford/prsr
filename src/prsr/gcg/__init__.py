@@ -167,9 +167,16 @@ def stages(
     fixed = text.text
     text = State(fixed, rules.VARIABLES, "rules", _for("rules", replacements), observer)
     if (replacements is None and observer is None) or (replacements and "top_down" in replacements):
-        rules.bottom_up(text)
+        if replacements is None:
+            rules.normalize(text)
+            line = text.text
+            for node_rules in (rules.bottom_up_first, rules.bottom_up_second):
+                line = transforms.rules_bottom_up(line, node_rules)
+        else:
+            rules.bottom_up(text)
+            line = text.text
         down = None if replacements is None else replacements["top_down"]
-        line = transforms.rules_top_down(text.text, down, observer)
+        line = transforms.rules_top_down(line, down, observer)
         text = State(line, rules.VARIABLES, "rules", {}, observer)
         rules.finish(text)
     else:

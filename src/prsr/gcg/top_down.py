@@ -52,8 +52,9 @@ class NodeState(State):
     is current or `<...>` after a rule sends it back to be visited again.
     """
 
-    def __init__(self, node: Marked, near: str, far, replacements, observer):
+    def __init__(self, node: Marked, near: str, far, replacements, observer, far_keys=None):
         super().__init__("", rules.VARIABLES, "rules", replacements, observer)
+        self._far_keys = _FAR_KEYS if far_keys is None else far_keys
         self._tree = node
         self._text = None
         self._end = near
@@ -77,7 +78,7 @@ class NodeState(State):
         if compiled is None:
             compiled = _COMPILED[key] = _compile(pattern, replacement, rules.VARIABLES)
         regex, expand = compiled
-        far = not self.extended and key in _FAR_KEYS
+        far = not self.extended and key in self._far_keys
         text = self.text + self._far() if far else self.text
         if kind == "search":
             return regex.search(text) is not None
@@ -449,9 +450,9 @@ def _guarded(guard: re.Pattern[str], spaces: int) -> Replacement:
     return rule
 
 
-def _rule_keys() -> list[Key]:
-    """The keys of the rules `prsr.gcg.rules.top_down_node` applies, in order."""
-    tree = ast.parse(textwrap.dedent(inspect.getsource(rules.top_down_node)))
+def _rule_keys(function=None) -> list[Key]:
+    """The keys of the rules `function` applies (by default `prsr.gcg.rules.top_down_node`)."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function or rules.top_down_node)))
     keys = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -984,3 +985,8 @@ if (
 ):
     raise ValueError("section D of top_down_node changed")
 REPLACEMENTS = {**REPLACEMENTS, **dict(zip(_D[:5], _GAPS, strict=True)), _D[5]: _passive}
+
+
+def far_keys(function) -> frozenset[Key]:
+    """The rules of a node function of `prsr.gcg.rules` that can read past the current node."""
+    return frozenset(key for key in _rule_keys(function) if _far(key))
