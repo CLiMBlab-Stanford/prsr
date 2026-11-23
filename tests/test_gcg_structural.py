@@ -51,3 +51,14 @@ def test_every_structural_rule_is_used():
 @pytest.mark.parametrize("line", LINES + EXTRA)
 def test_output_is_the_same_with_and_without_structural_rules(line):
     assert stages(line) == stages(line, {})
+
+
+def test_mismatched_brackets_are_left_to_the_regex():
+    from prsr.gcg.engine import State
+
+    key = ("sub", r"(\^[^\^]*)<([^<>]*)>", r"\1\[\2\]", False)
+    line = "(S ^VP <VP [VBN t] [S [PRP x]> <CC and> <SBAR [IN b]]>^)\n"
+    state = State(line, None, "rules", REPLACEMENTS["rules"])
+    legacy = State(line, None, "rules", {})
+    assert state.sub(*key[1:]) == legacy.sub(*key[1:])
+    assert state.text == legacy.text

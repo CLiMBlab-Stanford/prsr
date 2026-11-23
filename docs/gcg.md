@@ -40,6 +40,14 @@ a rule be traced or replaced by a function on the tree. By default,
 WSJ; `stages(line, {})` applies only the original regexes. These modules and
 arguments are provisional too.
 
+`prsr.gcg.transforms` holds the steps that have moved to transforms on
+`prsr.trees.Tree`, which read lines without regard to spacing. So far this is
+`kill_unaries`: by default `kill_unaries` and `stages` use the transform,
+which gives the ModelBlocks output on every WSJ line except one, where it
+differs only in a space before `)` and the final output is the same. It
+raises `ValueError` for a line that is not a tree. With `replacements` or
+`observer` given, the regex script runs instead. This module is provisional.
+
 `GCG15_VERSION` increments whenever `reannotate` would give any tree a
 different result. `ARTICLE` is the line ModelBlocks writes before the trees
 of each file.

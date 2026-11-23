@@ -36,7 +36,7 @@ import re
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 
-from prsr.gcg import fixes, rules, structural
+from prsr.gcg import fixes, rules, structural, transforms
 from prsr.gcg.engine import Key, Observer, Replacement, State
 from prsr.gcg.trees import Category, Feature, map_labels, parse, relabel
 
@@ -92,8 +92,16 @@ def kill_unaries(
 ) -> str:
     """`killUnaries.pl -l`: collapse unary branches above lexical chains, drop empties.
 
-    `replacements` and `observer` are as for `stages`.
+    By default this is the tree transform `prsr.gcg.transforms.kill_unaries`.
+    With `replacements` or `observer` given (as for `stages`), the regex
+    script runs instead, so that its states can be observed. The script also
+    runs for a line with `<` or `>` in a label or word, whose bracket
+    handling the transform does not reproduce, and for a line without `(`,
+    which it leaves unchanged. Raises `ValueError` for any other line that
+    is not one tree.
     """
+    if replacements is None and observer is None and "(" in text and not re.search("[<>]", text):
+        return transforms.kill_unaries_line(text)
     line = State(text, None, "kill_unaries", _for("kill_unaries", replacements), observer)
     line.sub(r"\~", "!tilde!", g=True)
     line.sub(r"[\[\]]", "!", g=True)

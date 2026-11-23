@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from prsr.gcg.engine import Key, Marked, Replacement, State, write
+from prsr.gcg.engine import CURRENT, Key, Marked, Replacement, State
 
 __all__ = ["REPLACEMENTS"]
 
@@ -43,14 +43,16 @@ def _guard(rule: Replacement) -> Replacement:
     return guarded
 
 
-def _first_unvisited(node: Marked) -> Marked | None:
-    """The first `(...)` node, in line order, with no `(...)` node below it."""
-    for child in node.children:
+def _first_unvisited(
+    node: Marked, parent: Marked | None = None, index: int = 0
+) -> tuple[Marked, Marked | None, int] | None:
+    """The first `(...)` node, in line order, with no `(...)` node below it, its parent, and its index."""
+    for i, child in enumerate(node.children):
         if isinstance(child, Marked):
-            found = _first_unvisited(child)
+            found = _first_unvisited(child, node, i)
             if found is not None:
                 return found
-    return node if node.open == "(" else None
+    return (node, parent, index) if node.open == "(" else None
 
 
 def _below(node: Marked):
@@ -61,119 +63,126 @@ def _below(node: Marked):
             yield from _below(child)
 
 
-# killUnaries.pl -l (prsr.gcg.kill_unaries). The current node is ~...~.
+_PAIRS = {"(": ")", "[": "]", "<": ">"}
+"""The closing bracket for each opening one.
+
+Some rules of the first bottom-up pass of `rules` move text so that a node
+opened with one kind of bracket is closed with another, as in
+`<VP [VBN told] [S ...]>` where `>` closes `[S`. The regexes then pair
+brackets by character, not by nesting, so rules that look at bracket kinds
+leave such lines to the regex.
+"""
+
+
+def _has_angle(node: Marked) -> bool:
+    """Whether `<` or `>` occurs inside `node`'s brackets."""
+    if "<" in node.label or ">" in node.label:
+        return True
+    for child in node.children:
+        if isinstance(child, str):
+            if "<" in child or ">" in child:
+                return True
+        elif child.open in "<>" or child.close in "<>" or _has_angle(child):
+            return True
+    return False
+
+
+# The traversal shared by the bottom-up passes of all three scripts: find the
+# first unvisited node with no unvisited node below it, make it current,
+# apply the pass's rules, mark its children `[...]`, and mark it visited
+# `<...>`. Only the brackets of the current node differ by script.
+
+
+def _next(state: State) -> tuple[Marked, Marked | None, int] | None:
+    """`_first_unvisited` of the state's tree, shared by the search and the mark that follows it."""
+    if "next" not in state.memo:
+        state.memo["next"] = _first_unvisited(state.tree())
+    return state.memo["next"]
 
 
 @_guard
-def _kill_any_unvisited(state: State) -> bool | None:
-    """`/\\([^\\(\\)]*\\)/`: whether any node is still unvisited."""
-    return _first_unvisited(state.tree()) is not None
+def _any_unvisited(state: State) -> bool | None:
+    """Whether any node is still unvisited, written `(...)`."""
+    found = _next(state)
+    if found is not None and found[0].close != ")":
+        return None
+    return found is not None
 
 
 @_guard
-def _kill_mark_current(state: State) -> bool | None:
-    """`s/\\(([^\\(\\)]*)\\)/~\\1~/`: make the first unvisited node with no unvisited node below it current."""
+def _mark_current(state: State) -> bool | None:
+    """Make the first unvisited node with no unvisited node below it current."""
     tree = state.tree()
-    node = _first_unvisited(tree)
-    if node is None or node.close != ")":
+    found = _next(state)
+    if found is None or found[0].close != ")":
         return None
-    node.open = node.close = "~"
-    state.set_tree(tree)
+    found[0].open, found[0].close = CURRENT[state.script]
+    state.set_tree(tree, found)
     return True
 
 
 @_guard
-def _kill_unary(state: State) -> bool | None:
-    """Collapse a current node whose only child is a visited non-preterminal into that child's children.
-
-    The child's label is dropped and the current node keeps its own.
-    """
-    current, _, _ = state.current()
-    if current.spacing is not None:
-        return None
-    if len(current.children) != 1 or not isinstance(current.children[0], Marked):
-        return False
-    child = current.children[0]
-    if child.open != "<" or child.close != ">" or child.spacing is not None:
-        return False
-    inner = write(child)[1:-1]
-    if ">" in inner or "[" not in inner:
-        return False
-    current.children = child.children
-    state.set_tree(state.tree())
-    return True
-
-
-@_guard
-def _kill_none(state: State) -> bool | None:
-    """Delete a current `-NONE-` node that has children, unless it is the root."""
-    current, parent, index = state.current()
-    if parent is None or current.label != "-NONE-" or not current.children:
-        return False
-    if parent.spacing is not None or current.spacing is not None:
-        return None
-    del parent.children[index]
-    state.set_tree(state.tree())
-    return True
-
-
-@_guard
-def _kill_empty(state: State) -> bool | None:
-    """Delete a current node with no children, unless it is the root."""
-    current, parent, index = state.current()
-    if parent is None or current.children:
-        return False
-    if parent.spacing is not None or current.spacing is not None:
-        return None
-    del parent.children[index]
-    state.set_tree(state.tree())
-    return True
-
-
-@_guard
-def _kill_unmark_child(state: State) -> bool | None:
+def _unmark_child(state: State) -> bool | None:
     """Turn the last `<...>` node inside the current one, with no `<...>` below it, into `[...]`.
 
-    The script repeats this until it fails, which turns every `<...>` child of
+    The scripts repeat this until it fails, which turns every `<...>` child of
     the current node into `[...]`. When there is none, the regex decides,
-    since it could in principle match after the current node.
+    since in `rules` and `kill_unaries` it could in principle match after the
+    current node.
     """
-    current, _, _ = state.current()
+    where = state.current()
+    current = where[0]
     found = None
     for node in _below(current):  # in line order, so the last match is the regex's
-        if node.open == "<" and node.close == ">":
-            inner = write(node)[1:-1]
-            if "<" not in inner and ">" not in inner:
-                found = node
+        if _PAIRS.get(node.open) != node.close:
+            return None  # see _PAIRS
+        if node.open == "<" and not _has_angle(node):
+            found = node
     if found is None:
         return None
     found.open, found.close = "[", "]"
-    state.set_tree(state.tree())
+    state.set_tree(state.tree(), where)
     return True
 
 
 @_guard
-def _kill_unmark_current(state: State) -> bool | None:
-    """`s/~(.*)~/<\\1>/`: mark the current node as visited."""
+def _unmark_current(state: State) -> bool | None:
+    """Mark the current node as visited, written `<...>`."""
     current, _, _ = state.current()
     current.open, current.close = "<", ">"
     state.set_tree(state.tree())
     return True
 
 
-_KILL_UNARIES: dict[Key, Replacement] = {
-    ("search", r"\([^\(\)]*\)", "", False): _kill_any_unvisited,
-    ("sub", r"\(([^\(\)]*)\)", r"\~\1\~", False): _kill_mark_current,
-    ("sub", r"\~([^ ]*) +<([^ ]*) ([^>]*\[[^>]*)> *\~", r"\~\1 \3\~", False): _kill_unary,
-    ("sub", r" \~-NONE- .*\~", "", False): _kill_none,
-    ("sub", r" \~[^ ]* *\~", "", False): _kill_empty,
-    ("sub", r"(\~[^\~]*)<([^<>]*)>", r"\1\[\2\]", False): _kill_unmark_child,
-    ("sub", r"\~(.*)\~", r"<\1>", False): _kill_unmark_current,
+def _traversal(mark: str, unmark_child: str, unmark_current: str) -> dict[Key, Replacement]:
+    """The traversal rules of one script, given the patterns that mention its current-node brackets.
+
+    `mark` is the replacement that makes a node current, `unmark_child` the
+    pattern that turns one of its children into `[...]`, and
+    `unmark_current` the pattern that marks it visited.
+    """
+    return {
+        ("search", r"\([^\(\)]*\)", "", False): _any_unvisited,
+        ("sub", r"\(([^\(\)]*)\)", mark, False): _mark_current,
+        ("sub", unmark_child, r"\1\[\2\]", False): _unmark_child,
+        ("sub", unmark_current, r"<\1>", False): _unmark_current,
+    }
+
+
+# make-trees-fixed.pl (prsr.gcg.fixes). The current node is {...}.
+
+_FIXES: dict[Key, Replacement] = {
+    **_traversal(r"{\1}", r"({[^{}]*)<([^<>]*)>", r"{(.*)}"),
+}
+
+# annotate-gcg15.pl (prsr.gcg.rules), its two bottom-up passes. The current node is ^...^.
+
+_RULES: dict[Key, Replacement] = {
+    **_traversal(r"\^\1\^", r"(\^[^\^]*)<([^<>]*)>", r"\^(.*)\^"),
 }
 
 REPLACEMENTS: Mapping[str, Mapping[Key, Replacement]] = {
-    "fixes": {},
-    "rules": {},
-    "kill_unaries": _KILL_UNARIES,
+    "fixes": _FIXES,
+    "rules": _RULES,
 }
 """The structural rules in use, by script and rule key."""

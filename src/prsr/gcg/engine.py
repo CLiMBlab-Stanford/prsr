@@ -30,7 +30,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from prsr.gcg.perl import PerlString
+from prsr.gcg.perl import PerlString, _compile
 
 __all__ = ["CURRENT", "Key", "Marked", "Observer", "Replacement", "State", "read", "write"]
 
@@ -159,6 +159,11 @@ class State(PerlString):
     keys to functions used instead of those rules. `observer`, if given, is
     called after every rule. Both default to none, and then `State` gives
     exactly what `PerlString` gives.
+
+    The line and its tree are kept in step lazily: after `set_tree`, the text
+    is written only when something reads `text`, and after a change to
+    `text`, the tree is read only when something calls `tree`. So a run of
+    structural rules does not write the line out between them.
     """
 
     def __init__(
@@ -169,11 +174,29 @@ class State(PerlString):
         replacements: Mapping[Key, Replacement] | None = None,
         observer: Observer | None = None,
     ):
+        self._text: str | None = text
+        self._tree: Marked | None = None
+        self._current: tuple[Marked, Marked | None, int] | None = None
+        self.memo: dict = {}
+        """Results that structural rules share while the line is unchanged; cleared on every change."""
+        self._end = ""  # the newline after the tree, kept while only the tree is current
         super().__init__(text, variables)
         self.script = script
         self.replacements = replacements or {}
         self.observer = observer
-        self._tree: tuple[str, Marked] | None = None
+
+    @property
+    def text(self) -> str:
+        if self._text is None:
+            self._text = write(self._tree) + self._end
+        return self._text
+
+    @text.setter
+    def text(self, value: str) -> None:
+        self._text = value
+        self._tree = None
+        self._current = None
+        self.memo = {}
 
     def sub(self, pattern: str, replacement: str, g: bool = False) -> bool:
         return self._apply(("sub", pattern, replacement, g))
@@ -184,12 +207,16 @@ class State(PerlString):
     def legacy(self, key: Key) -> bool:
         """Apply the original substitution or search for `key`."""
         kind, pattern, replacement, g = key
-        if kind == "sub":
-            return PerlString.sub(self, pattern, replacement, g)
-        return PerlString.search(self, pattern)
+        if kind == "search":
+            return PerlString.search(self, pattern)
+        regex, expand = _compile(pattern, replacement, self.variables)
+        text, count = regex.subn(expand, self.text, count=0 if g else 1)
+        if count:
+            self.text = text  # leave the tree in place when nothing matched
+        return count > 0
 
     def _apply(self, key: Key) -> bool:
-        before = self.text
+        before = self.text if self.observer is not None else ""
         found = self.replacements.get(key)
         result = found(self) if found is not None else None
         if result is None:
@@ -201,29 +228,46 @@ class State(PerlString):
     def tree(self) -> Marked:
         """The line as a `Marked` tree; raises `ValueError` if it is not one.
 
-        The tree is cached until the line changes, so the same object can be
+        The tree is kept until the line changes, so the same object can be
         returned again. Change it only on the way to `set_tree`.
         """
-        if self._tree is None or self._tree[0] != self.text:
-            self._tree = (self.text, read(self.text.rstrip("\n"), CURRENT[self.script]))
-        return self._tree[1]
+        if self._tree is None:
+            text = self.text
+            body = text.rstrip("\n")
+            self._tree = read(body, CURRENT[self.script])
+            self._end = text[len(body) :]
+        return self._tree
 
-    def set_tree(self, tree: Marked) -> None:
-        """Replace the line by `tree`, keeping its trailing newline."""
-        self.text = write(tree) + self.text[len(self.text.rstrip("\n")) :]
-        self._tree = (self.text, tree)
+    def set_tree(
+        self, tree: Marked, current: tuple[Marked, Marked | None, int] | None = None
+    ) -> None:
+        """Replace the line by `tree`, keeping its trailing newline.
+
+        `current`, if given, is the result `current` would now return, which
+        saves a search of the tree.
+        """
+        if self._tree is None:
+            text = self.text
+            self._end = text[len(text.rstrip("\n")) :]
+        self._tree = tree
+        self._text = None
+        self._current = current
+        self.memo = {}
 
     def current(self) -> tuple[Marked, Marked | None, int]:
         """The current node, its parent (`None` for the root), and its index in the parent.
 
         Raises `ValueError` if the line is not a tree or has no current node.
         """
+        if self._current is not None:
+            return self._current
         mark = CURRENT[self.script][0]
         stack: list[tuple[Marked, Marked | None, int]] = [(self.tree(), None, 0)]
         while stack:
             node, parent, index = stack.pop()
             if node.open == mark:
-                return node, parent, index
+                self._current = (node, parent, index)
+                return self._current
             for i in range(len(node.children) - 1, -1, -1):
                 child = node.children[i]
                 if isinstance(child, Marked):
@@ -257,7 +301,6 @@ def checked(
             except Exception as error:  # noqa: BLE001 - reported, then the regex decides
                 mine = (type(error).__name__, state.text)
             state.text = before
-            state._tree = None
             theirs = (state.legacy(key), state.text)
             report(script, key, before, mine, theirs)
             return theirs[0]
