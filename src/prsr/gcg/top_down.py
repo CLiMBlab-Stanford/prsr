@@ -598,3 +598,162 @@ REPLACEMENTS: Mapping[Key, Replacement] = {
 }
 REPLACEMENTS = {**_guards(), **REPLACEMENTS}
 """The top-down rules with a tree version or a label guard, by rule key."""
+
+
+# The control flow of `prsr.gcg.rules.top_down_node` as tables, so that each
+# node tries only the rules its label allows.
+
+
+def _key(call: ast.Call) -> Key:
+    if not (isinstance(call, ast.Call) and call.func.attr == "sub"):
+        raise ValueError("top_down_node changed shape")
+    g = any(k.arg == "g" and getattr(k.value, "value", False) for k in call.keywords)
+    return ("sub", call.args[0].value, call.args[1].value, g)
+
+
+def _tables():
+    """The rules of `top_down_node` by section, read from its source.
+
+    Raises `ValueError` if the function no longer has the shape this module
+    expects: mark the children; repeat rule A; try the rules of B in order
+    until one applies, and if none does, repeat each of two fallback rules;
+    repeat rule C; repeat the first rule of D that applies.
+    """
+    body = ast.parse(textwrap.dedent(inspect.getsource(rules.top_down_node))).body[0].body
+    body = [s for s in body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+    expected = ["Expr", "While", "Expr", "If", "While", "Expr", "While"]
+    if [type(s).__name__ for s in body] != expected:
+        raise ValueError("top_down_node changed shape")
+    a = _key(body[1].test)
+    chain = body[3].test.values
+    if not (isinstance(chain[-1], ast.Constant) and chain[-1].value is True):
+        raise ValueError("top_down_node changed shape")
+    b = []
+    for value in chain[:-1]:
+        sub, mark = value.values
+        if mark.func.attr != "set" or mark.args[1].value == 0:
+            raise ValueError("top_down_node changed shape")
+        b.append(_key(sub))
+    fallback = [_key(loop.test.values[0]) for loop in body[3].body[0].body]
+    c = _key(body[4].test)
+    d_chain = body[6].test.values
+    if not (isinstance(d_chain[-1], ast.Constant) and d_chain[-1].value is False):
+        raise ValueError("top_down_node changed shape")
+    d = [_key(value.values[0]) for value in d_chain[:-1]]
+    return a, b, fallback, c, d
+
+
+_A, _B, _FALLBACK, _C, _D = _tables()
+
+
+def _head_guard(pattern: str) -> re.Pattern[str] | None:
+    """The part of `_label_guard` before its first space: a test on the current label alone."""
+    found = _label_guard(pattern)
+    if found is None:
+        return None
+    if found[1] == 0:
+        return found[0]
+    items = _items(found[0].pattern)
+    if " " not in items:
+        return found[0]
+    kept = items[: items.index(" ")]
+    return re.compile("".join(kept), re.ASCII) if len(kept) > 1 else None
+
+
+def _candidates(keys: list[Key]):
+    """A function from the text before the first space to the keys whose label test it passes."""
+    guards = [_head_guard(key[1]) for key in keys]
+    seen: dict[str, tuple[Key, ...]] = {}
+
+    def candidates(head: str) -> tuple[Key, ...]:
+        found = seen.get(head)
+        if found is None:
+            found = seen[head] = tuple(
+                key
+                for key, guard in zip(keys, guards, strict=True)
+                if guard is None or guard.match(head)
+            )
+        return found
+
+    return candidates
+
+
+_B_CANDIDATES = _candidates(_B)
+_D_CANDIDATES = _candidates(_D)
+
+
+def _head(state: State) -> str | None:
+    """The text up to its first space, or `None` when there is no current node and no rule can apply."""
+    text = state.text
+    if not text.startswith("^"):
+        return None
+    end = text.find(" ")
+    return text if end < 0 else text[:end]
+
+
+def _adjust_brackets(state: State) -> bool:
+    """Section C on the tree: every `<...>` node inside another `<...>` node becomes `[...]`.
+
+    The script repeats `(<[^>]*)<([^<>]*)>` until it no longer matches;
+    each step turns a `<...>` node with no `<` inside it and a `<...>`
+    ancestor into `[...]`, so the loop ends in this state. Returns `False`,
+    changing nothing, when a node's brackets are of different kinds, which
+    the regex pairs differently.
+    """
+    try:
+        node = state.tree()
+    except ValueError:
+        return False
+    changed: list[Marked] = []
+    if not _nested_angles(node, node.open == "<", changed):
+        return False
+    if changed:
+        for inner in changed:
+            inner.open, inner.close = "[", "]"
+        state.set_tree(node, state._current)
+    return True
+
+
+_PAIRS = {"(": ")", "[": "]", "<": ">", "^": "^"}
+
+
+def _nested_angles(node: Marked, inside: bool, changed: list[Marked]) -> bool:
+    """Collect the `<...>` nodes below `node` with a `<...>` ancestor; `False` on mismatched brackets."""
+    for child in node.children:
+        if isinstance(child, Marked):
+            if _PAIRS.get(child.open) != child.close:
+                return False
+            if child.open == "<" and inside:
+                changed.append(child)
+            if not _nested_angles(child, inside or child.open == "<", changed):
+                return False
+    return True
+
+
+def run_node(state: State) -> None:
+    """`prsr.gcg.rules.top_down_node`, trying only the rules the current label allows.
+
+    A rule is skipped when the start of its pattern cannot match the text
+    before the first space, which is exactly when it would not apply.
+    """
+    state.mark_children()
+    while state.sub(*_A[1:]):
+        pass
+    head = _head(state)
+    fired = False
+    if head is not None:
+        for key in _B_CANDIDATES(head):
+            if state.sub(*key[1:]):
+                fired = True
+                break
+    if not fired:
+        for key in _FALLBACK:
+            while state.sub(*key[1:]):
+                pass
+    if state.observer is not None or not _adjust_brackets(state):
+        while state.sub(*_C[1:]):
+            pass
+    while True:
+        head = _head(state)
+        if head is None or not any(state.sub(*key[1:]) for key in _D_CANDIDATES(head)):
+            break

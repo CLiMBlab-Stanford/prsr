@@ -164,7 +164,7 @@ def _top_down(text: str, replacements, observer) -> str:
 
         state = top_down.NodeState(current, near, far, replacements, observer)
         try:
-            rules.top_down_node(state)
+            top_down.run_node(state)
             node = state.tree()
         except ValueError as error:
             raise _Unsupported from error
