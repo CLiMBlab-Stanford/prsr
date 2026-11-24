@@ -36,7 +36,7 @@ import re
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 
-from prsr.gcg import fixes, rules, structural, transforms
+from prsr.gcg import fixes, repairs, rules, structural, transforms
 from prsr.gcg.engine import Key, Observer, Replacement, State
 from prsr.gcg.trees import Category, Feature, map_labels, parse, relabel
 
@@ -165,9 +165,11 @@ def stages(
     (`prsr.gcg.transforms.rules_bottom_up`, by default with the rules in
     `prsr.gcg.bottom_up.REPLACEMENTS`).
     """
-    text = State(line + "\n", fixes.VARIABLES, "fixes", _for("fixes", replacements), observer)
-    fixes.fix(text)
-    fixed = text.text
+    fixed = repairs.repair_line(line + "\n") if replacements is None and observer is None else None
+    if fixed is None:
+        text = State(line + "\n", fixes.VARIABLES, "fixes", _for("fixes", replacements), observer)
+        fixes.fix(text)
+        fixed = text.text
     text = State(fixed, rules.VARIABLES, "rules", _for("rules", replacements), observer)
     if (replacements is None and observer is None) or (replacements and "top_down" in replacements):
         if replacements is None or "bottom_up" in replacements:

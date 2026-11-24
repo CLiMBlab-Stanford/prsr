@@ -1,0 +1,1245 @@
+# This file is part of prsr.
+#
+# prsr is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software
+# Foundation, either version 3 of the License, or (at your option) any later
+# version. See LICENSE.
+"""The treebank repairs of `make-trees-fixed.pl` (`prsr.gcg.fixes`) on trees.
+
+`repair_line` gives the same line as `prsr.gcg.fixes.fix`, working on a
+`Marked` tree with `(` brackets. The script's rules are of three kinds:
+
+- Patches for single sentences whose patterns are a fixed run of brackets,
+  labels, and words (`_Literal`). They match the same run in the tree's
+  sequence of brackets, labels, and words, and rewrite it.
+- General rules, as tree edits.
+- Three bottom-up passes over the nodes, like those of `prsr.gcg.rules`.
+
+A few sentence-specific rules with wildcards are not yet tree edits: when
+one of them would apply, `repair_line` returns `None` and the caller runs
+the regex script. So do lines with irregular spacing, since the script's
+spacing repairs are not reproduced.
+
+This module is provisional: its names may change in a minor release.
+"""
+
+from __future__ import annotations
+
+import ast
+import inspect
+import re
+import textwrap
+
+from prsr.gcg import fixes
+from prsr.gcg.engine import CURRENT, Marked, read
+from prsr.gcg.engine import write as write_marked
+
+__all__ = ["repair_line"]
+
+
+class _Unsupported(Exception):
+    """A case left to the regex script."""
+
+
+def _calls():
+    """The `sub` and `search` calls of `fixes.fix` in source order, skipping `if False:` code."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fixes.fix)))
+    dead = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Constant)
+            and node.test.value is False
+        ):
+            for inner in ast.walk(node):
+                dead.add(id(inner))
+    calls = [
+        c
+        for c in ast.walk(tree)
+        if isinstance(c, ast.Call)
+        and getattr(c.func, "attr", None) in ("sub", "search")
+        and id(c) not in dead
+    ]
+    calls.sort(key=lambda c: (c.lineno, c.col_offset))
+    found = []
+    for c in calls:
+        g = any(k.arg == "g" and getattr(k.value, "value", False) for k in c.keywords)
+        replacement = c.args[1].value if len(c.args) > 1 else None
+        found.append((c.func.attr, c.args[0].value, replacement, g))
+    return found
+
+
+_KEYS = _calls()
+if len(_KEYS) != 192:
+    raise ValueError("make-trees-fixed.pl changed")
+
+
+# Trees as sequences of tokens: "(" followed by a label, words, and ")".
+
+
+def _flatten(node, out: list[str]) -> list[str]:
+    out.append("(")
+    out.append(node.label)
+    for child in node.children:
+        if isinstance(child, str):
+            out.append(child)
+        else:
+            _flatten(child, out)
+    out.append(")")
+    return out
+
+
+def _rebuild(tokens: list[str]) -> Marked:
+    position = 0
+
+    def node() -> Marked:
+        nonlocal position
+        if tokens[position] != "(" or position + 1 >= len(tokens) or tokens[position + 1] in "()":
+            raise _Unsupported
+        found = Marked("(", tokens[position + 1], [], ")", None)
+        position += 2
+        while position < len(tokens) and tokens[position] != ")":
+            if tokens[position] == "(":
+                found.children.append(node())
+            else:
+                found.children.append(tokens[position])
+                position += 1
+        if position >= len(tokens):
+            raise _Unsupported
+        position += 1
+        return found
+
+    try:
+        root = node()
+    except IndexError as error:
+        raise _Unsupported from error
+    if position != len(tokens):
+        raise _Unsupported
+    return root
+
+
+_ESCAPED = re.compile(r"\\(.)")
+
+
+def _pattern_tokens(pattern: str) -> list[str] | None:
+    """The tokens of a literal pattern, or `None` when it cannot match a single-spaced line."""
+    text = pattern.replace(" *", "\x00")
+    text = _ESCAPED.sub(r"\1", text)
+    if "  " in text or " )" in text or "( " in text or ")(" in text:
+        return None
+    text = text.replace("\x00", " ")
+    return re.findall(r"\(|\)|[^\s()]+", text)
+
+
+_LITERAL = re.compile(r"(?:\\[()\.?*$&|+]|[^\\()\[\]{}.*+?|^$<>]| \*)+")
+
+
+class _Literal:
+    """A patch whose pattern and replacement are fixed runs of tokens."""
+
+    def __init__(self, pattern: str, replacement: str, g: bool):
+        self.old = _pattern_tokens(pattern)
+        self.new = re.findall(
+            r"\(|\)|[^\s()]+", _ESCAPED.sub(r"\1", replacement.replace("\\ ", " "))
+        )
+        self.g = g
+        # a replacement that adds spacing cannot be written on a tree
+        plain = _ESCAPED.sub(r"\1", replacement.replace("\\ ", " "))
+        self.spacing = plain.startswith(" ") or plain.endswith(" ") or "  " in plain
+        text = _ESCAPED.sub(r"\1", pattern.replace(" *", " "))
+        self.open_start = not text.startswith((" ", "(", ")"))
+        self.open_end = not text.endswith((" ", "(", ")"))
+
+    def _matches(self, tokens: list[str], i: int) -> bool:
+        old = self.old
+        if i + len(old) > len(tokens):
+            return False
+        for k, want in enumerate(old):
+            have = tokens[i + k]
+            first, last = k == 0, k == len(old) - 1
+            if want in "()" or have in "()":
+                if want != have:
+                    return False
+            elif first and last and self.open_start and self.open_end:
+                if want not in have:
+                    return False
+            elif first and self.open_start:
+                if not have.endswith(want):
+                    return False
+            elif last and self.open_end:
+                if not have.startswith(want):
+                    return False
+            elif have != want:
+                return False
+        return True
+
+    def apply(self, root: Marked) -> Marked:
+        if self.old is None:
+            return root
+        tokens = _flatten(root, [])
+        out: list[str] = []
+        i = 0
+        changed = False
+        while i < len(tokens):
+            if (self.g or not changed) and self._matches(tokens, i):
+                if self.spacing:
+                    raise _Unsupported
+                out.extend(self._replace(tokens[i : i + len(self.old)]))
+                i += len(self.old)
+                changed = True
+            else:
+                out.append(tokens[i])
+                i += 1
+        return _rebuild(out) if changed else root
+
+    def _replace(self, matched: list[str]) -> list[str]:
+        new = list(self.new)
+        old = self.old
+        if len(old) == 1 and self.open_start and self.open_end:
+            have = matched[0]
+            at = have.find(old[0])
+            return [have[:at] + (new[0] if new else "") + have[at + len(old[0]) :]] + new[1:]
+        if self.open_start and old[0] not in "()":
+            prefix = matched[0][: len(matched[0]) - len(old[0])]
+            if new and new[0] not in "()":
+                new[0] = prefix + new[0]
+            elif prefix:
+                new.insert(0, prefix)
+        if self.open_end and old[-1] not in "()":
+            suffix = matched[-1][len(old[-1]) :]
+            if new and new[-1] not in "()":
+                new[-1] = new[-1] + suffix
+            elif suffix:
+                new.append(suffix)
+        return new
+
+
+def _is_literal(key) -> bool:
+    kind, pattern, replacement, g = key
+    return (
+        kind == "sub"
+        and replacement is not None
+        and _LITERAL.fullmatch(pattern) is not None
+        and _LITERAL.fullmatch(replacement.replace("\\ ", " ")) is not None
+    )
+
+
+# General rules outside the passes over nodes, as tree edits.
+
+
+def _preterminals(node):
+    """The brackets over words only, in line order."""
+    for child in node.children:
+        if isinstance(child, Marked):
+            if child.children and all(isinstance(c, str) for c in child.children):
+                yield child
+            else:
+                yield from _preterminals(child)
+
+
+def _nodes(node):
+    """`node` and the brackets below it, in line order."""
+    yield node
+    for child in node.children:
+        if isinstance(child, Marked):
+            yield from _nodes(child)
+
+
+def _over(node, words) -> bool:
+    return (
+        isinstance(node, Marked)
+        and len(node.children) == 1
+        and isinstance(node.children[0], str)
+        and node.children[0] in words
+    )
+
+
+_HONORIFICS = {"Mrs.", "Mr.", "Ms.", "Dr.", "Prof.", "Sir", "Madam", "Rev."}
+
+
+def _honorifics(root):
+    for node in _preterminals(root):
+        if node.label == "NNP" and _over(node, _HONORIFICS):
+            node.label = "JJ"
+    return root
+
+
+def _root_s(root):
+    """`^(\\(*[^S!\\( ].*)$`: a root whose label does not start with `S` gets an `S` above it."""
+    if root.label.startswith("S") or root.label.startswith("!"):
+        return root
+    return Marked("(", "S", [root], ")", None)
+
+
+def _root_preterminal(root):
+    """`^([^!].*[^\\)]\\))$`: a root whose last item is a word gets an `S` above it."""
+    if root.children and isinstance(root.children[-1], str):
+        return Marked("(", "S", [root], ")", None)
+    return root
+
+
+def _question_marks(root):
+    for node in _nodes(root):
+        kept = []
+        for child in node.children:
+            if (
+                kept
+                and isinstance(child, Marked)
+                and child.label == "."
+                and child.children == ["?"]
+                and isinstance(kept[-1], Marked)
+                and kept[-1].label == "."
+                and kept[-1].children == ["?"]
+            ):
+                kept[-1] = Marked("(", "?", ["?"], ")", None)
+                continue
+            kept.append(child)
+        node.children = kept
+    return root
+
+
+def _complementizer(root):
+    for node in _nodes(root):
+        if node.label.startswith("SBAR") and node.children:
+            first = node.children[0]
+            if (
+                isinstance(first, Marked)
+                and first.label in ("DT", "RB")
+                and first.children
+                and isinstance(first.children[0], str)
+                and first.children[0].startswith("that")
+            ):
+                first.label = "IN"
+    return root
+
+
+def _wh_trace(root):
+    """`\\((WH[^ ]*-([0-9]+) )(?!.* \\*T\\*-\\2)(.* )\\*-\\2\\)`: the first `WH...-n` without a
+    later `*T*-n...` has its last later `*-n` trace become `*T*-n`."""
+    tokens = _flatten(root, [])
+    for i, token in enumerate(tokens):
+        if token != "(" or i + 1 >= len(tokens):
+            continue
+        label = tokens[i + 1]
+        found = re.fullmatch(r"WH[^ ]*-([0-9]+)", label)
+        if found is None:
+            continue
+        n = found[1]
+        rest = tokens[i + 2 :]
+        if any(t.startswith(f"*T*-{n}") for t in rest):
+            continue
+        for k in range(len(rest) - 2, -1, -1):
+            if rest[k] == f"*-{n}" and rest[k + 1] == ")" and rest[k - 1] != "(":
+                rest[k] = f"*T*-{n}"
+                return _rebuild(tokens[: i + 2] + rest)
+    return root
+
+
+def _guard(pattern: str):
+    """A rule not yet a tree edit: leave the line to the regex script when it would apply."""
+    regex = re.compile(pattern)
+
+    def rule(root):
+        if regex.search(write_marked(root)):
+            raise _Unsupported
+        return root
+
+    return rule
+
+
+def _relabel_first(test, label):
+    def rule(root):
+        for node in _preterminals(root):
+            if test(node):
+                node.label = label
+                return root
+        return root
+
+    return rule
+
+
+def _for_now(root):
+    """`\\(IN for\\) (\\(RB now\\)|\\(ADVP[^ ]* \\(RB now\\)\\))`: the adverb becomes `(NP (RB now))`."""
+    for node in _nodes(root):
+        for i in range(len(node.children) - 1):
+            a, b = node.children[i], node.children[i + 1]
+            if not (isinstance(a, Marked) and a.label == "IN" and a.children == ["for"]):
+                continue
+            if not isinstance(b, Marked):
+                continue
+            now = None
+            if b.label == "RB" and b.children == ["now"]:
+                now = b
+            elif (
+                b.label.startswith("ADVP")
+                and len(b.children) == 1
+                and isinstance(b.children[0], Marked)
+                and b.children[0].label == "RB"
+                and b.children[0].children == ["now"]
+            ):
+                now = b.children[0]
+            if now is not None:
+                node.children[i + 1] = Marked(
+                    "(", "NP", [Marked("(", "RB", ["now"], ")", None)], ")", None
+                )
+                return root
+    return root
+
+
+def _with_parents(node, parent=None):
+    """`(node, parent)` for `node` and the brackets below it, in line order."""
+    yield node, parent
+    for child in node.children:
+        if isinstance(child, Marked):
+            yield from _with_parents(child, node)
+
+
+def _np_the(root):
+    """`\\(NP \\(DT the\\)\\)\\)`: the first `(NP (DT the))` that is its parent's last child gets `(NNP U.S.)`."""
+    for last, node in _with_parents(root):
+        if node is not None and node.children[-1] is last:
+            if (
+                isinstance(last, Marked)
+                and last.label == "NP"
+                and len(last.children) == 1
+                and isinstance(last.children[0], Marked)
+                and last.children[0].label == "DT"
+                and last.children[0].children == ["the"]
+            ):
+                last.children.append(Marked("(", "NNP", ["U.S."], ")", None))
+                return root
+    return root
+
+
+_AS = {"as", "As"}
+_PREPOSITIONS = {"with", "With", "before", "Before", "after", "After", "like", "Like"}
+_PREPOSITIONS |= {"until", "Until", "for", "For"}
+
+
+def _first_text(node) -> str:
+    """The text of `node` up to its first `)`: its leftmost path's labels and first word."""
+    pieces = []
+    while isinstance(node, Marked):
+        pieces.append(node.label)
+        if not node.children:
+            break
+        node = node.children[0]
+    if isinstance(node, str):
+        pieces.append(node)
+    return " ".join(pieces)
+
+
+def _empty_np_subject(child) -> bool:
+    return (
+        isinstance(child, Marked)
+        and child.label.startswith("NP-SBJ")
+        and bool(child.children)
+        and isinstance(child.children[0], Marked)
+        and child.children[0].label == "-NONE-"
+    )
+
+
+def _gerund_object(words, exceptions: bool):
+    """`(\\(PP[^ ]* \\((?:IN|RB) WORD\\)) \\(S-NOM `: the clause becomes `S`."""
+
+    def rule(root):
+        for node in _nodes(root):
+            if not node.label.startswith("PP") or len(node.children) < 2:
+                continue
+            first, clause = node.children[0], node.children[1]
+            if not (
+                isinstance(first, Marked) and first.label in ("IN", "RB") and _over(first, words)
+            ):
+                continue
+            if not (isinstance(clause, Marked) and clause.label == "S-NOM" and clause.children):
+                continue
+            if exceptions and _blocked(clause):
+                continue
+            clause.label = "S"
+        return root
+
+    return rule
+
+
+def _blocked(clause) -> bool:
+    children = clause.children
+    first = children[0]
+    if _empty_np_subject(first):
+        return True
+    if (
+        isinstance(first, Marked)
+        and len(children) > 1
+        and _one_preterminal(first)
+        and _empty_np_subject(children[1])
+    ):
+        return True
+    if isinstance(first, Marked) and first.label.startswith("NP-SBJ"):
+        text = _first_text(first)
+        if any(w in text for w in ("California", "B.A.T", "things")):
+            return True
+    return False
+
+
+def _one_preterminal(node) -> bool:
+    """`\\([^\\(\\)]*\\([^\\(\\)]*\\)\\)`: words, then one bracket over words, then the end."""
+    items = node.children
+    if not items or not isinstance(items[-1], Marked):
+        return False
+    if any(isinstance(c, Marked) for c in items[:-1]):
+        return False
+    inner = items[-1]
+    return all(isinstance(c, str) for c in inner.children)
+
+
+def _gerund_subject(root):
+    """`\\(S-NOM (\\(NP-SBJ[^ ]* \\(-NONE- \\*\\)\\) \\(VP (\\(ADVP \\(RB just\\)\\) )?\\(VBN? )`."""
+    for node in _nodes(root):
+        if node.label != "S-NOM" or len(node.children) < 2:
+            continue
+        subject, vp = node.children[0], node.children[1]
+        if not (
+            isinstance(subject, Marked)
+            and subject.label.startswith("NP-SBJ")
+            and len(subject.children) == 1
+            and isinstance(subject.children[0], Marked)
+            and subject.children[0].label == "-NONE-"
+            and subject.children[0].children == ["*"]
+        ):
+            continue
+        if not (isinstance(vp, Marked) and vp.label == "VP" and vp.children):
+            continue
+        items = vp.children
+        k = 0
+        if (
+            isinstance(items[0], Marked)
+            and items[0].label == "ADVP"
+            and len(items[0].children) == 1
+            and isinstance(items[0].children[0], Marked)
+            and items[0].children[0].label == "RB"
+            and items[0].children[0].children == ["just"]
+        ):
+            k = 1
+        if (
+            k < len(items)
+            and isinstance(items[k], Marked)
+            and items[k].label in ("VB", "VBN")
+            and items[k].children
+        ):
+            node.label = "S"
+            return root
+    return root
+
+
+def _wh_of(root):
+    """`\\(PP \\(IN of\\) \\(W?H?NP \\(W` -> `\\(WHPP \\(IN of)\\ \\(WHNP \\(W`."""
+    for node in _nodes(root):
+        if node.label != "PP" or len(node.children) < 2:
+            continue
+        of, np = node.children[0], node.children[1]
+        if not (isinstance(of, Marked) and of.label == "IN" and of.children == ["of"]):
+            continue
+        if not (
+            isinstance(np, Marked) and np.label in ("NP", "WNP", "HNP", "WHNP") and np.children
+        ):
+            continue
+        first = np.children[0]
+        if isinstance(first, Marked) and first.label.startswith("W"):
+            node.label = "WHPP"
+            np.label = "WHNP"
+            return root
+    return root
+
+
+def _false_noun(label, new):
+    """`\\(VP  *\\(NN  *([^\\)]*)\\)`: a `VP`'s first child, a preterminal `NN`, becomes `new`."""
+
+    def rule(root):
+        for node in _nodes(root):
+            if node.label == "VP" and node.children:
+                first = node.children[0]
+                if (
+                    isinstance(first, Marked)
+                    and first.label == label
+                    and first.children
+                    and all(isinstance(c, str) for c in first.children)
+                ):
+                    first.label = new
+        return root
+
+    return rule
+
+
+# The passes over nodes. Each visits the nodes children first, as the
+# script's search for the first bracket without brackets inside does; a
+# visited node is `<...>` in the script and nodes inside it `[...]`. A rule
+# sees the current node and, for a few rules, its parent, its earlier
+# siblings, or the line before it.
+
+
+class _Pass:
+    """One pass: `rules` are `rule(node, parent, index, state)`; they return the node to mark visited."""
+
+    def __init__(self, rules):
+        self.rules = rules
+
+    def run(self, root: Marked) -> Marked:
+        holder = Marked("(", "", [root], ")", None)
+        self.visited: set[int] = set()
+        self.path: list[Marked] = []
+        self.root = holder
+        self.words = " ".join(_flatten(root, []))
+        self._visit_children(holder)
+        return holder.children[0]
+
+    def _visit_children(self, node: Marked) -> None:
+        i = 0
+        while i < len(node.children):
+            child = node.children[i]
+            if isinstance(child, Marked) and id(child) not in self.visited:
+                self.path.append(node)
+                self._visit_children(child)
+                self._visit(node, _index(node, child))
+                self.path.pop()
+            i += 1
+
+    def _visit(self, parent: Marked, index: int) -> None:
+        while True:
+            node = parent.children[index]
+            for rule in self.rules:
+                found = rule(node, parent, index, self)
+                if found is not None:
+                    node, index = found
+            if id(node) in self.visited or node is None:
+                return
+            if any(isinstance(c, Marked) and id(c) not in self.visited for c in node.children):
+                self._visit_children(node)  # sent back: a new unvisited bracket inside
+                continue
+            self.visited.add(id(node))
+            return
+
+    def text(self, current: Marked) -> str:
+        """The line as the script's state shows it at `current`, for the guards."""
+        return self._text(self.root.children[0], current, False)
+
+    def _text(self, node, current, inside: bool) -> str:
+        if isinstance(node, str):
+            return node
+        if node is current:
+            opening, closing = "{", "}"
+        elif id(node) in self.visited:
+            opening, closing = ("[", "]") if inside else ("<", ">")
+        else:
+            opening, closing = "(", ")"
+        visited = id(node) in self.visited and node is not current
+        parts = [self._text(c, current, inside or visited) for c in node.children]
+        return opening + " ".join([node.label, *parts]) + closing
+
+
+def _required_word(pattern: str) -> str:
+    """The longest run of letters in `pattern` outside a character class, which a match must contain."""
+    plain = re.sub(r"\[[^\]]*\]|\(\?[=!].*?\)|\\.", " ", pattern)
+    words = re.findall(r"[A-Za-z']{3,}", plain)
+    return max(words, key=len) if words else ""
+
+
+def _guard_in_pass(pattern: str):
+    regex = re.compile(pattern)
+    word = _required_word(pattern)
+
+    def rule(node, parent, index, state):
+        if word and word not in state.words:
+            return None
+        if regex.search(state.text(node)):
+            raise _Unsupported
+        return None
+
+    return rule
+
+
+def _children_labels(node) -> list[str]:
+    return [c.label if isinstance(c, Marked) else None for c in node.children]
+
+
+def _child(node, label: str, words=None) -> bool:
+    return (
+        isinstance(node, Marked)
+        and node.label == label
+        and (words is None or node.children == words)
+    )
+
+
+def _relative_vp(node, parent, index, state):
+    c = node.children
+    if (
+        node.label == "SBAR"
+        and len(c) == 3
+        and all(isinstance(x, Marked) and x.children for x in c)
+        and [x.label for x in c] == ["WHNP-1", "S", "VP"]
+    ):
+        c[1].children.append(c[2])
+        node.children = c[:2]
+    return None
+
+
+def _kills(node, parent, index, state):
+    if (
+        node.label == "NP"
+        and parent.label == "VP"
+        and index == 0
+        and node.children
+        and isinstance(node.children[0], Marked)
+        and node.children[0].label == "VBZ"
+        and node.children[0].children in (["kills"], ["blames"])
+    ):
+        node.label = "VP"
+    return None
+
+
+def _possessive_split(node, parent, index, state):
+    c = node.children
+    if (
+        node.label.startswith("NP")
+        and len(c) >= 3
+        and isinstance(c[0], Marked)
+        and c[0].label.startswith("NP")
+        and _child(c[1], "VBZ", ["'s"])
+    ):
+        c[0].children.append(Marked("(", "POS", ["'s"], ")", None))
+        node.children = [c[0], *c[2:]]
+    return None
+
+
+def _np_only(node) -> bool:
+    return node.label.startswith("NP")
+
+
+def _vbz_possessive(node, parent, index, state):
+    if not _np_only(node):
+        return None
+    while True:
+        c = node.children
+        for i in range(len(c) - 1, -1, -1):
+            if _child(c[i], "VBZ", ["'s"]):
+                after = c[i + 1] if i + 1 < len(c) else None
+                if isinstance(after, Marked) and after.label.startswith("DT"):
+                    continue
+                c[i].label = "POS"
+                break
+        else:
+            return None
+
+
+def _possessive_section(node, parent, index, state):
+    c = node.children
+    if not _np_only(node):
+        return None
+    for p in range(len(c) - 2, 0, -1):
+        if _child(c[p], "POS", ["'s"]):
+            inner = Marked("(", "NP", c[: p + 1], ")", None)
+            state.visited.add(id(inner))
+            node.children = [inner, *c[p + 1 :]]
+            return None
+    return None
+
+
+def _last_child_relabel(old, new):
+    def rule(node, parent, index, state):
+        if (
+            _np_only(node)
+            and node.children
+            and _child(node.children[-1], old)
+            and node.children[-1].children
+        ):
+            node.children[-1].label = new
+        return None
+
+    return rule
+
+
+def _vb_to_nn(node, parent, index, state):
+    if _np_only(node):
+        for child in node.children:
+            if _child(child, "VB") and child.children:
+                child.label = "NN"
+    return None
+
+
+def _vbg_coordination(node, parent, index, state):
+    c = node.children
+    if (
+        _np_only(node)
+        and len(c) >= 3
+        and [x.label if isinstance(x, Marked) else None for x in c[-3:]]
+        == [
+            "VBG",
+            "CC",
+            "VBG",
+        ]
+    ):
+        if all(x.children for x in c[-3:]):
+            c[-3].label = "NN"
+            c[-1].label = "NN"
+    return None
+
+
+def _s_adv(node, parent, index, state):
+    c = node.children
+    if (
+        node.label == "S"
+        and len(c) >= 3
+        and _child(c[0], "S")
+        and c[0].children
+        and isinstance(c[1], Marked)
+        and c[1].label.startswith(",")
+        and any(isinstance(x, Marked) and x.label.startswith("NP") for x in c[2:])
+    ):
+        c[0].label = "S-ADV"
+    return None
+
+
+def _prefix_tokens(node):
+    """The labels and words of `node`'s text before its first `]`: `(owner, index)` pairs,
+    index -1 for a label."""
+    found = [(node, -1)]
+    current = node
+    while True:
+        nested = None
+        for i, item in enumerate(current.children):
+            if isinstance(item, str):
+                found.append((current, i))
+            else:
+                nested = item
+                break
+        if nested is None:
+            return found
+        found.append((nested, -1))
+        current = nested
+
+
+def _token(owner, i) -> str:
+    return owner.label if i < 0 else owner.children[i]
+
+
+def _set_token(owner, i, value) -> None:
+    if i < 0:
+        owner.label = value
+    else:
+        owner.children[i] = value
+
+
+def _replace_last(tokens, old: str, new: str, skip_label: int = 0) -> bool:
+    """Replace the last `old` in the tokens; the first token's first `skip_label` characters are skipped."""
+    for k in range(len(tokens) - 1, -1, -1):
+        owner, i = tokens[k]
+        text = _token(owner, i)
+        start = skip_label if k == 0 else 0
+        at = text.rfind(old, start)
+        if at >= 0:
+            _set_token(owner, i, text[:at] + new + text[at + len(old) :])
+            return True
+    return False
+
+
+def _vp_participle(node, parent, index, state):
+    """`({NP[^\\}]*<VP[^\\]]*)VBD`: in the last `VP` child with `VBD` before its first `]`, it becomes `VBN`."""
+    if not node.label.startswith("NP"):
+        return None
+    for child in reversed(node.children):
+        if isinstance(child, Marked) and child.label.startswith("VP"):
+            tokens = _prefix_tokens(child)
+            if not any(isinstance(c, Marked) for c in child.children):
+                if any("VBD" in _token(o, i) for o, i in tokens[1:]) or "VBD" in child.label[2:]:
+                    raise _Unsupported  # the text runs on past the child's end
+                continue
+            if _replace_last(tokens, "VBD", "VBN", 2):
+                return None
+    return None
+
+
+def _spine(state, node) -> bool:
+    """Whether nothing closes before `node` in the line: it and its ancestors are first children."""
+    chain = [*state.path[1:], node]
+    holder = state.path[0]
+    parents = [holder, *state.path[1:]]
+    return all(p.children and p.children[0] is c for p, c in zip(parents, chain, strict=True))
+
+
+def _past_participle(node, parent, index, state):
+    """Rule `(^[^\\)>\\]]*\\{S .*<NP[^>]*>(?! *<VP[^>\\]]*MD).*<VP[^>\\]]*)VBN(?! married|...)`."""
+    if node.label != "S" or not _spine(state, node):
+        return None
+    c = node.children
+    for i in range(len(c) - 1, -1, -1):
+        np = c[i]
+        if not (isinstance(np, Marked) and np.label.startswith("NP")):
+            continue
+        after = c[i + 1] if i + 1 < len(c) else None
+        if isinstance(after, Marked) and after.label.startswith("VP"):
+            if any("MD" in _token(o, k) for o, k in _prefix_tokens(after)):
+                continue
+        for j in range(len(c) - 1, i, -1):
+            vp = c[j]
+            if not (isinstance(vp, Marked) and vp.label.startswith("VP")):
+                continue
+            tokens = _prefix_tokens(vp)
+            for t in range(len(tokens) - 1, -1, -1):
+                owner, k = tokens[t]
+                text = _token(owner, k)
+                start = 2 if t == 0 else 0
+                parents = [o for o, x in tokens[:t] if x < 0]
+                parent_of = parents[-1] if parents else node
+                at = text.rfind("VBN", start)
+                while at >= 0:
+                    if _participle_ok(owner, k, text, at, parent_of):
+                        _set_token(owner, k, text[:at] + "VBD" + text[at + 3 :])
+                        return None
+                    at = text.rfind("VBN", start, at + 2)
+    return None
+
+
+def _participle_ok(owner, k, text, at, parent) -> bool:
+    """`VBN(?! married|[^\\]]*\\] *\\[NP *\\[-NONE- *\\*)` at `text[at]`.
+
+    Only a label ending in `VBN` over words is reproduced; then the first
+    `]` after it closes that bracket.
+    """
+    if k >= 0 or text[at + 3 :]:
+        raise _Unsupported
+    items = owner.children
+    if any(isinstance(x, Marked) for x in items):
+        raise _Unsupported
+    if items and items[0].startswith("married"):
+        return False
+    siblings = parent.children
+    at_owner = next(i for i, x in enumerate(siblings) if x is owner)
+    following = siblings[at_owner + 1] if at_owner + 1 < len(siblings) else None
+    if isinstance(following, Marked) and following.label == "NP" and following.children:
+        first = following.children[0]
+        if (
+            isinstance(first, Marked)
+            and first.label == "-NONE-"
+            and first.children
+            and isinstance(first.children[0], str)
+            and first.children[0].startswith("*")
+        ):
+            return False
+    return True
+
+
+def _ends_in_yet(node) -> bool:
+    """`<[^\\]>]* yet[\\]]*>`: the text runs to a last word `yet` with nothing closing before it."""
+    items = node.children
+    if not items or any(isinstance(c, Marked) for c in items[:-1]):
+        return False
+    last = items[-1]
+    return last == "yet" if isinstance(last, str) else _ends_in_yet(last)
+
+
+_QUOTES = {"``", ",", "''"}
+
+
+def _yet(node, parent, index, state):
+    """`{X <P...> (<Y ``|,|''>)* <... yet> <P...>}`: the `yet` becomes `CC`."""
+    c = node.children
+    if len(c) < 3 or not all(isinstance(x, Marked) and x.children for x in c):
+        return None
+    first, last = c[0], c[-1]
+    stem = re.match(r"[^- ]*", first.label)[0]
+    prefix = None
+    for size in range(len(stem), -1, -1):
+        following = first.label[size : size + 1]
+        if following.isupper() and following.isalpha():
+            continue
+        if last.label.startswith(stem[:size]):
+            prefix = stem[:size]
+            break
+    if prefix is None:
+        return None
+    middle = c[1:-1]
+    if not _ends_in_yet(middle[-1]):
+        return None
+    if not all(len(x.children) == 1 and x.children[0] in _QUOTES for x in middle[:-1]):
+        return None
+    c[-2] = Marked("(", "CC", ["yet"], ")", None)
+    state.visited.add(id(c[-2]))
+    return None
+
+
+def _wh_adverb_trace(node, parent, index, state):
+    c = node.children
+    if not node.label.startswith("SBAR") or len(c) != 2:
+        return None
+    wh, clause = c
+    if not (isinstance(wh, Marked) and wh.label.startswith("WHADVP") and wh.children):
+        return None
+    if re.search(r"-[0-9]", wh.label):
+        return None
+    if not (isinstance(clause, Marked) and clause.label.startswith("S") and clause.children):
+        return None
+    wh.label += "-0000"
+    trace = Marked("(", "ADVP", [Marked("(", "-NONE-", ["*T*-0000"], ")", None)], ")", None)
+    state.visited.update((id(trace), id(trace.children[0])))
+    clause.children.append(trace)
+    return None
+
+
+def _ich_traces_before(state, node):
+    """The `-n` of the `[-NONE- *ICH*-n]` brackets before `node` in the line, in line order."""
+    chain = [*state.path[1:], node]
+    found = []
+    for parent, child in zip(state.path, chain, strict=True):
+        for sibling in parent.children[: _index(parent, child)]:
+            if isinstance(sibling, Marked):
+                for inner in _nodes(sibling):
+                    if (
+                        inner is not sibling
+                        and inner.label == "-NONE-"
+                        and len(inner.children) == 1
+                    ):
+                        word = inner.children[0]
+                        if isinstance(word, str) and re.fullmatch(r"\*ICH\*-[0-9]+", word):
+                            found.append(word[5:])
+    return found
+
+
+def _extraposed_sbar(node, parent, index, state):
+    """`(\\[-NONE- \\*ICH\\*(-[0-9]+)\\].*){(.*) <(SBAR[^ ]*\\2.*)>}`.
+
+    For the first `*ICH*-n` before the node that fits, the last child
+    `SBAR...` with `-n` in its label, and every child after it, move after
+    the node.
+    """
+    c = node.children
+    for n in _ich_traces_before(state, node):
+        for k in range(len(c) - 1, -1, -1):
+            child = c[k]
+            if (
+                isinstance(child, Marked)
+                and child.label.startswith("SBAR")
+                and n in child.label[4:]
+            ):
+                moved = c[k:]
+                node.children = c[:k]
+                parent.children[index + 1 : index + 1] = moved
+                return None
+    return None
+
+
+def _conjunct_tense(first_tag, later_tag, new):
+    """`{VP <VP ...FIRST...> ... <CC> ... <VP ...LATER...>}`: later conjuncts' tag becomes `new`."""
+
+    def rule(node, parent, index, state):
+        c = node.children
+        if not node.label.startswith("VP") or not c:
+            return None
+        first = c[0]
+        if not (isinstance(first, Marked) and first.label.startswith("VP")):
+            return None
+        if not _prefix_has(first, first_tag):
+            return None
+        if not any(isinstance(x, Marked) and x.label.startswith("CC") for x in c[1:]):
+            return None
+        while True:
+            for child in reversed(c[1:]):
+                if isinstance(child, Marked) and child.label.startswith("VP"):
+                    if _replace_last(_prefix_tokens(child), later_tag, new, 2):
+                        break
+            else:
+                return None
+
+    return rule
+
+
+_BE = {"be", "being", "been", "is", "was", "are", "were", "'re"}
+_HAVE = {"have", "'ve", "having", "has", "had", "'d"}
+
+
+def _after_auxiliary(words):
+    """`(( be| ...|VBZ 's)\\)[^\\)]*)VBD`: the last `VBD` before the next `)` after such a word becomes `VBN`."""
+
+    def rule(root):
+        tokens = _flatten(root, [])
+        changed = False
+        i = 0
+        while i < len(tokens):
+            if tokens[i] == ")" and i >= 2 and tokens[i - 2] != "(":
+                word = tokens[i - 1]
+                hit = word in words or (
+                    word == "'s" and tokens[i - 2].endswith("VBZ") and tokens[i - 3] == "("
+                )
+                if hit:
+                    end = i + 1
+                    while end < len(tokens) and tokens[end] != ")":
+                        end += 1
+                    for k in range(end - 1, i, -1):
+                        at = tokens[k].rfind("VBD")
+                        if at >= 0:
+                            tokens[k] = tokens[k][:at] + "VBN" + tokens[k][at + 3 :]
+                            changed = True
+                            i = k
+                            break
+            i += 1
+        return _rebuild(tokens) if changed else root
+
+    return rule
+
+
+_BY_EXCLUDED = ("traveled", "forced", "pressured", "said")
+
+
+def _passive_by(root):
+    """`\\(VBN (?!...)([^ \\)]*)\\)([^ ]* *\\(PP \\(IN by)`: an empty object goes after the `VBN`."""
+    tokens = _flatten(root, [])
+    out = []
+    i = 0
+    changed = False
+    while i < len(tokens):
+        if (
+            tokens[i] == "("
+            and tokens[i + 1 : i + 2] == ["VBN"]
+            and i + 3 < len(tokens)
+            and tokens[i + 3] == ")"
+            and tokens[i + 2] not in "()"
+            and not tokens[i + 2].startswith(_BY_EXCLUDED)
+        ):
+            k = i + 4
+            while k < len(tokens) and tokens[k] == ")":
+                k += 1
+            if (
+                tokens[k : k + 4] == ["(", "PP", "(", "IN"]
+                and k + 4 < len(tokens)
+                and tokens[k + 4].startswith("by")
+            ):
+                out += tokens[i : i + 4] + ["(", "NP", "(", "-NONE-", "*", ")", ")"]
+                i += 4
+                changed = True
+                continue
+        out.append(tokens[i])
+        i += 1
+    return _rebuild(out) if changed else root
+
+
+def _prefix_has(node, text: str) -> bool:
+    """Whether `text` is in `node`'s text before its first `>` or `]`, after its two-letter label start."""
+    tokens = _prefix_tokens(node)
+    return text in tokens[0][0].label[2:] or any(text in _token(o, k) for o, k in tokens[1:])
+
+
+def _literal_or(key, rule=None):
+    """The step for one rule of the script: its tree edit, a literal patch, or nothing if it is dead."""
+    if rule is not None:
+        return rule
+    if _is_literal(key):
+        return _Literal(key[1], key[2], key[3]).apply
+    raise ValueError(f"no tree edit for {key[1]!r}")
+
+
+def _skip(root):
+    return root
+
+
+K = _KEYS
+# Steps before the first pass, by index into `_KEYS` (the script's order).
+_HAND = {
+    0: _skip,  # spacing repairs: lines are read without regard to spacing
+    1: _skip,
+    2: _skip,
+    3: _skip,
+    4: _honorifics,
+    5: _root_s,
+    6: _root_preterminal,
+    7: _question_marks,
+    8: _complementizer,
+    9: _wh_trace,
+    19: _guard(K[19][1]),
+    26: _skip,
+    27: _skip,
+    35: _relabel_first(lambda n: n.label in ("VBN", "VBD") and n.children == ["repurchase"], "VB"),
+    36: _relabel_first(lambda n: n.label in ("VBN", "VBD") and n.children == ["build"], "VB"),
+    39: _for_now,
+    44: _np_the,
+    54: _guard(K[54][1]),
+    56: _gerund_object(_AS, False),
+    57: _gerund_object(_PREPOSITIONS, True),
+    59: _gerund_subject,
+    60: _skip,  # needs double spaces, which a line read this way never has
+    62: _guard(K[62][1]),
+    65: _guard(K[65][1]),
+    68: _wh_of,
+    71: _guard(K[71][1]),
+    72: _skip,
+    131: _false_noun("NNS", "VBZ"),
+    132: _false_noun("NN", "VB"),
+    133: _skip,  # needs a space before `)`
+}
+_BEFORE = [_literal_or(K[i], _HAND.get(i)) for i in range(134)]
+
+if [k[1] for k in (K[134], K[159], K[181])] != [r"\([^\(\)]*\)"] * 3:
+    raise ValueError("make-trees-fixed.pl changed")
+_FIRST_PASS = _Pass(
+    [
+        _guard_in_pass(K[136][1]),
+        _relative_vp,
+        _kills,
+        *[_guard_in_pass(K[i][1]) for i in range(139, 152)],
+        _possessive_split,
+    ]
+)
+_SECOND_PASS = _Pass(
+    [
+        _vbz_possessive,
+        _possessive_section,
+        _last_child_relabel("VBZ", "NNS"),
+        _vb_to_nn,
+        _vbg_coordination,
+        _last_child_relabel("VBG", "NN"),
+        _s_adv,
+        _vp_participle,
+        _past_participle,
+        _yet,
+        _wh_adverb_trace,
+        _extraposed_sbar,
+    ]
+)
+_THIRD_PASS = _Pass([_conjunct_tense("VBN", "VBD", "VBN"), _conjunct_tense("VBD", "VBN", "VBD")])
+
+
+def repair(root: Marked) -> Marked:
+    """`prsr.gcg.fixes.fix` on a tree; raises `_Unsupported` for a case left to the script."""
+    for step in _BEFORE:
+        root = step(root)
+    root = _FIRST_PASS.run(root)
+    root = _SECOND_PASS.run(root)
+    root = _after_auxiliary(_BE)(root)
+    root = _after_auxiliary(_HAVE)(root)
+    root = _THIRD_PASS.run(root)
+    return _passive_by(root)
+
+
+def repair_line(text: str) -> str | None:
+    """`prsr.gcg.fixes.fix` on one line, or `None` to leave the line to the script."""
+    body = text.rstrip("\n")
+    if not body.startswith("(") or re.search(r"[^\S ]|  | \)|\( |[\[\]<>{}^]", body):
+        return None
+    try:
+        root = read(body, CURRENT["rules"])
+    except ValueError:
+        return None
+    if root.spacing is not None or _spaced(root):
+        return None
+    try:
+        root = repair(root)
+    except _Unsupported:
+        return None
+    return write_marked(root) + text[len(body) :]
+
+
+def _spaced(node) -> bool:
+    return any(
+        isinstance(c, Marked) and (c.spacing is not None or _spaced(c)) for c in node.children
+    )
+
+
+def _index(parent, child) -> int:
+    """The position of `child` among `parent`'s children, by identity (equal nodes may repeat)."""
+    return next(i for i, c in enumerate(parent.children) if c is child)
