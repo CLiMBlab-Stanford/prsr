@@ -295,13 +295,27 @@ def checked(
     def wrap(script: str, key: Key, replacement: Replacement) -> Replacement:
         def run(state: State) -> bool:
             before = state.text
+            # A node state can give the rest of the line (`after`, `rest`).
+            # A rule may change a node there; that change is undone before
+            # the regex runs, and the comparison includes the rest of the
+            # line when the regex read it.
+            after = state.after() if getattr(state, "after", None) is not None else []
+            saved = [(node, node.label) for node in after if isinstance(node, Marked)]
+            unextended = getattr(state, "extended", None) is False
+            rest = ""
             try:
                 result = replacement(state)
                 mine = None if result is None else (result, state.text)
+                if getattr(state, "rest", None) is not None:
+                    rest = state.rest()
             except Exception as error:  # noqa: BLE001 - reported, then the regex decides
                 mine = (type(error).__name__, state.text)
+            for node, label in saved:
+                node.label = label
             state.text = before
             theirs = (state.legacy(key), state.text)
+            if mine is not None and unextended and state.extended:
+                mine = (mine[0], mine[1] + rest)
             report(script, key, before, mine, theirs)
             return theirs[0]
 

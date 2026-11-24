@@ -52,8 +52,24 @@ class NodeState(State):
     is current or `<...>` after a rule sends it back to be visited again.
     """
 
-    def __init__(self, node: Marked, near: str, far, replacements, observer, far_keys=None):
+    def __init__(
+        self,
+        node: Marked,
+        near: str,
+        far,
+        replacements,
+        observer,
+        far_keys=None,
+        after=None,
+        rest=None,
+    ):
         super().__init__("", rules.VARIABLES, "rules", replacements, observer)
+        self.rest = rest
+        """`None`, or a function giving the text after `near` as it is now
+        (`far` gives it as it was when first read)."""
+        self.after = after
+        """`None`, or a function giving the items after the current node in line
+        order: for each ancestor, innermost first, its children after the path."""
         self._far_keys = _FAR_KEYS if far_keys is None else far_keys
         self._tree = node
         self._text = None
@@ -1900,3 +1916,3769 @@ _FIRST = [
 ]
 _HAND.update(_hand_split(pattern, "first", label, make) for pattern, label, make in _FIRST)
 REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# Rules that drop or splice a child and send the node back to be visited
+# again (`<...>`), or wrap all children.
+
+
+def _whole(pattern: str, label: str | None, make, words: bool = False) -> tuple[Key, Replacement]:
+    """A tree rule on the current node; `make(node, groups)` edits it or returns `False`/`None`.
+
+    `label`, when given, must match the current label whole (`fullmatch`),
+    with `rules.VARIABLES` interpolated; otherwise `make` tests the label.
+    Children must be `<...>` nodes unless `words` allows words among them.
+    """
+    key = _b_key(pattern)
+    label_regex = (
+        None if label is None else re.compile(interpolate(label, rules.VARIABLES), re.ASCII)
+    )
+
+    @_guard
+    def rule(state: State) -> bool | None:
+        node = state.tree()
+        if node.open != "^":
+            return False
+        if node.spacing is not None:
+            return None
+        groups = ()
+        if label_regex is not None:
+            matched = label_regex.fullmatch(node.label)
+            if matched is None:
+                return False
+            groups = matched.groups("")
+        if words:
+            if any(
+                isinstance(c, Marked) and (c.open != "<" or c.spacing is not None)
+                for c in node.children
+            ):
+                return None
+        elif not any(isinstance(c, Marked) for c in node.children):
+            return False  # every rule here needs a `<...>` child
+        elif any(
+            not isinstance(c, Marked) or c.open != "<" or c.spacing is not None
+            for c in node.children
+        ):
+            return None
+        made = make(node, groups)
+        if made:
+            state.set_tree(node, state._current)
+        return made
+
+    return key, rule
+
+
+def _send_back(node: Marked) -> None:
+    node.open, node.close = "<", ">"
+
+
+def _trace_only(child: Marked, word) -> bool:
+    """Whether `child` holds just `[-NONE- w]` with `word(w)`."""
+    if len(child.children) != 1 or not _node(child.children[0], "-NONE-"):
+        return False
+    found = _only_word(child.children[0])
+    return found is not None and word(found)
+
+
+_STAR_TRACE = re.compile(r"\*[^A-Z ]*")
+_PREDICATE = re.compile(r"[VIBLAR]-aN(?!-x)")
+
+
+def _drop_empty_subject(node, groups):
+    if _PREDICATE.match(node.label) is None:
+        return False
+    for i in range(len(node.children) - 1, -1, -1):
+        child = node.children[i]
+        if (
+            child.label.startswith("NP")
+            and "-SBJ" in child.label[2:]
+            and _trace_only(child, lambda w: _STAR_TRACE.fullmatch(w) is not None)
+        ):
+            del node.children[i]
+            _send_back(node)
+            return True
+    return False
+
+
+def _drop_first_subject(node, groups):
+    children = node.children
+    if len(children) < 2 or not children[0].label.startswith("NP-SBJ"):
+        return False
+    first = children[0].children
+    if not first or not _node(first[0], "-NONE-"):
+        return False
+    del children[0]
+    _send_back(node)
+    return True
+
+
+def _drop_ppa(node, groups):
+    children = node.children
+    if len(children) < 2 or not _trace_only(children[-1], lambda w: w.startswith("*PPA*-")):
+        return False
+    del children[-1]
+    _send_back(node)
+    return True
+
+
+def _splice_prn(node, groups):
+    for i in range(len(node.children) - 1, -1, -1):
+        child = node.children[i]
+        if child.label.startswith("PRN"):
+            if child.label != "PRN" or child.close != ">":
+                return None
+            node.children[i : i + 1] = child.children
+            _send_back(node)
+            return True
+    return False
+
+
+def _complementizer_trace(node, groups):
+    children = node.children
+    if len(children) < 2 or not children[0].label.startswith("-NONE-"):
+        return False
+    node.children = [_angle(f"V{groups[1]}-lI-fNIL", children[1:])]
+    return True
+
+
+def _clause_with_subject(node, groups):
+    children = node.children
+    if not children:
+        return False
+    first = children[0].label
+    if not (first.startswith("NP") or "-SBJ" in first):
+        return False
+    if not any(c.label.startswith("VP") for c in children[1:]):
+        return False
+    node.children = [_angle(f"V{groups[1]}-lI-fNIL", children)]
+    return True
+
+
+_DROPS = [
+    _whole(
+        r"\^([VIBLAR]-aN(?!-x)[^ ]*.*) <NP[^ ]*-SBJ[^ ]* \[-NONE- \*[^A-Z ]*\]>(.*)\^",
+        None,
+        _drop_empty_subject,
+    ),
+    _whole(
+        r"\^(R-aN(?!-x))((?!-[cp])[^ ]*?)($CODA) <NP-SBJ[^ ]* \[-NONE- [^>]*> (<.*)\^",
+        r"(R-aN(?!-x))((?!-[cp])[^ ]*?)($CODA)",
+        _drop_first_subject,
+    ),
+    _whole(
+        r"\^(N(?!-a))([^ ]*?)($CODA) <NP-SBJ[^ ]* \[-NONE- [^>]*> (<.*)\^",
+        r"(N(?!-a))([^ ]*?)($CODA)",
+        _drop_first_subject,
+    ),
+    _whole(
+        r"\^([VIBLAGR]-aN(?!-x))([^ ]*?)($CODA) (<.*) <[^ ]* \[-NONE- \*PPA\*-[^ ]*\]>\^",
+        r"([VIBLAGR]-aN(?!-x))([^ ]*?)($CODA)",
+        _drop_ppa,
+    ),
+    _whole(r"\^(.*) <PRN([^>]*)>(.*)\^", None, _splice_prn),
+    _whole(
+        r"\^(C)((?!-[cp])[^ ]*?)($CODA) <-NONE-[^>]*> (<.*)\^",
+        r"(C)((?!-[cp])[^ ]*?)($CODA)",
+        _complementizer_trace,
+    ),
+    _whole(
+        r"\^(S|C)((?!-[cp])[^ ]*?)($CODA) (<(?:NP|[^ ]*-SBJ).*<VP.*)\^",
+        r"(S|C)((?!-[cp])[^ ]*?)($CODA)",
+        _clause_with_subject,
+    ),
+]
+_HAND.update(_DROPS)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# Rules tied to an index: a `-n` in a label and a trace `*T*-n`, `*ICH*-n`,
+# or `*RNR*-n` elsewhere. Where the pattern refers back to the index, the
+# candidates are tried in the order the regex backtracks through them.
+
+
+class _Spaced(Exception):
+    """A node with irregular spacing, which these rules leave to the regex."""
+
+
+def _indices(label: str, start: int, maximal: bool):
+    """The `-n` in `label[start:]` as `[^ ]*(-[0-9]+)` tries them: last dash first, longest first."""
+    for at in range(len(label) - 1, start - 1, -1):
+        if label[at] != "-":
+            continue
+        end = at + 1
+        while end < len(label) and label[end].isdigit():
+            end += 1
+        if end == at + 1:
+            continue
+        if maximal:
+            yield at, label[at:end]
+        else:
+            for stop in range(end, at + 1, -1):
+                yield at, label[at:stop]
+
+
+def _trace_words(nodes) -> list[str]:
+    """The words of the `[-NONE- w]` nodes at or below `nodes`, in line order.
+
+    Raises `_Spaced` at a node with irregular spacing.
+    """
+    found: list[str] = []
+
+    def visit(node):
+        if isinstance(node, str):
+            return
+        if node.spacing is not None:
+            raise _Spaced
+        if node.label == "-NONE-" and len(node.children) == 1 and _word(node.children[0]):
+            found.append(node.children[0])
+        for child in node.children:
+            visit(child)
+
+    for node in nodes:
+        visit(node)
+    return found
+
+
+def _spaced_none(make):
+    """`make`, returning `None` when it meets a node with irregular spacing."""
+
+    def wrapped(*args):
+        try:
+            return make(*args)
+        except _Spaced:
+            return None
+
+    return wrapped
+
+
+def _empty_subject_star(child) -> bool:
+    """`[NP... [-NONE- *]]`."""
+    return (
+        _node(child)
+        and child.label.startswith("NP")
+        and len(child.children) == 1
+        and _node(child.children[0], "-NONE-")
+        and _only_word(child.children[0]) == "*"
+    )
+
+
+def _moved(
+    first: str, wh_index, gap, *, maximal=True, subject=False, two=False, head=None, sbj=True
+):
+    """A first child `<first...-n ...>` whose trace `*T*-n` is in the rest.
+
+    `first` is a label prefix (a regex), `gap(g, index)` the label of the
+    rest, and `wh_index(label)` the first child's new label. With `subject`,
+    the second child must be an `S` with an empty subject (`[NP [-NONE- *]]`)
+    and at least one more child; the `S` and its subject are dropped. With
+    `two`, those must be the only two children. `maximal` takes only the
+    longest digit run of each `-n` (`(?![0-9])` in the pattern).
+    """
+    prefix = re.compile(first)
+
+    def make(node, g):
+        children = node.children
+        if len(children) < 2:
+            return False
+        lead = children[0]
+        found = prefix.match(lead.label)
+        if found is None or (not sbj and "-SBJ" in lead.label):
+            return False
+        if two and len(children) != 2:
+            return False
+        if subject:
+            clause = children[1]
+            if not clause.label.startswith("S") or len(clause.children) < 2:
+                return False
+            if not _empty_subject_star(clause.children[0]):
+                return False
+            rest = [*clause.children[1:], *children[2:]]
+        else:
+            rest = children[1:]
+        words = set(_trace_words(rest))
+        for _, index in _indices(lead.label, found.end(), maximal):
+            if "*T*" + index in words:
+                break
+        else:
+            return False
+        if subject:
+            new_rest = [_angle(gap(g, index), clause.children[1:]), *children[2:]]
+        else:
+            new_rest = [_angle(gap(g, index), rest)]
+        node.label = head(g) if head else f"{g[0]}{g[1]}{g[2]}"
+        node.children = [_angle(wh_index(g, lead.label), lead.children), *new_rest]
+        return True
+
+    return _spaced_none(make)
+
+
+_SCFV = r"([SCFV](?!-a))((?!-[cp])[^ ]*?)($CODA)"
+_CV_RN = r"([CV](?=-rN)|R-aN(?!-x))(?:-rN)?([^ ]*?)($CODA)"
+_RN_HEAD = lambda g: f"{g[0]}-rN{g[1]}{g[2]}"  # noqa: E731
+_TRACE_DROP = r"[^>]*\[-NONE- \*T\*\5\][^>]*"
+_INDEXED = [
+    # S, NP, ADJP, other fronted constituents with a trace in the rest
+    (
+        r"\^([SCFV](?!-a))((?!-[cp])[^ ]*?)($CODA) (?!<[^ ]*-SBJ)<(S)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (<.*\[-NONE- *\*T\*\6\].*)\^",
+        _SCFV,
+        _moved(
+            "S", lambda g, lab: f"S-lN-f{lab}", lambda g, i: f"V{g[1]}-gS{i}-lI-fNIL", sbj=False
+        ),
+    ),
+    (
+        r"\^([SCFV](?!-a))((?!-[cp])[^ ]*?)($CODA) (?!<[^ ]*-SBJ)<(NP)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (<.*\[-NONE- *\*T\*\6\].*)\^",
+        _SCFV,
+        _moved(
+            "NP", lambda g, lab: f"N-lN-f{lab}", lambda g, i: f"V{g[1]}-gN{i}-lI-fNIL", sbj=False
+        ),
+    ),
+    (
+        r"\^([SCFV](?!-a))((?!-[cp])[^ ]*?)($CODA) (?!<[^ ]*-SBJ)<(ADJP)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (<.*\[-NONE- *\*T\*\6\].*)\^",
+        _SCFV,
+        _moved(
+            "ADJP",
+            lambda g, lab: f"A-aN-lN-f{lab}",
+            lambda g, i: f"V{g[1]}-g{{A-aN}}{i}-lI-fNIL",
+            sbj=False,
+        ),
+    ),
+    (
+        r"\^([SCFV](?!-a))((?!-[cp])[^ ]*?)($CODA) (?!<[^ ]*-SBJ)<((?!WH)[A-Z]*)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (<.*\[-NONE- *\*T\*\6\].*)\^",
+        _SCFV,
+        _moved(
+            r"(?!WH)[A-Z]*",
+            lambda g, lab: f"R-aN-lN-f{lab}",
+            lambda g, i: f"V{g[1]}-g{{R-aN}}{i}-lI-fNIL",
+            sbj=False,
+        ),
+    ),
+    (
+        r"\^(S)((?!-[cp])[^ ]*?)($CODA) <(WHNP)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (<.*\[-NONE- *\*T\*\6\].*)\^",
+        r"(S)((?!-[cp])[^ ]*?)($CODA)",
+        _moved("WHNP", lambda g, lab: f"N-iN-lN-f{lab}", lambda g, i: f"Q{g[1]}-gN{i}-lI-fNIL"),
+    ),
+    (
+        r"\^(S)((?!-[cp])[^ ]*?)($CODA) <(WH[A-Z]*)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (<.*\[-NONE- *\*T\*\6\].*)\^",
+        r"(S)((?!-[cp])[^ ]*?)($CODA)",
+        _moved(
+            "WH[A-Z]*",
+            lambda g, lab: f"R-aN-iN-lN-f{lab}",
+            lambda g, i: f"Q{g[1]}-g{{R-aN}}{i}-lI-fNIL",
+        ),
+    ),
+    # relative clauses
+    (
+        r"\^([CV](?=-rN)|R-aN(?!-x))(?:-rN)?([^ ]*?)($CODA) <(WHNP)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (.*\[-NONE- *\*T\*\6\].*)\^",
+        _CV_RN,
+        _moved(
+            "WHNP",
+            lambda g, lab: f"N-rN-lN-f{lab}",
+            lambda g, i: f"V{g[1]}-gN{i}-lI-fNIL",
+            head=_RN_HEAD,
+        ),
+    ),
+    (
+        r"\^([CV](?=-rN)|R-aN(?!-x))(?:-rN)?([^ ]*?)($CODA) <(WH[A-Z]*)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> <S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] (.*\[-NONE- *\*T\*\6\].*)>\^",
+        _CV_RN,
+        _moved(
+            "WH[A-Z]*",
+            lambda g, lab: f"R-aN-rN-lN-f{lab}",
+            lambda g, i: f"A-aN{g[1]}-g{{R-aN}}{i}-lI-fNIL",
+            head=_RN_HEAD,
+            subject=True,
+        ),
+    ),
+    (
+        r"\^([CV](?=-rN)|R-aN(?!-x))(?:-rN)?([^ ]*?)($CODA) <(WH[A-Z]*)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (.*\[-NONE- *\*T\*\6\].*)\^",
+        _CV_RN,
+        _moved(
+            "WH[A-Z]*",
+            lambda g, lab: f"R-aN-rN-lN-f{lab}",
+            lambda g, i: f"V{g[1]}-g{{R-aN}}{i}-lI-fNIL",
+            head=_RN_HEAD,
+        ),
+    ),
+    # embedded questions
+    (
+        r"\^(V\-iN)([^ ]*?)($CODA) <(WHNP)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (.*\[-NONE- *\*T\*\6\].*)\^",
+        r"(V\-iN)([^ ]*?)($CODA)",
+        _moved("WHNP", lambda g, lab: f"N-iN-lN-f{lab}", lambda g, i: f"V{g[1]}-gN{i}-lI-fNIL"),
+    ),
+    (
+        r"\^(V\-iN)([^ ]*?)($CODA) <(WH[A-Z]*)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (.*\[-NONE- *\*T\*\6\].*)\^",
+        r"(V\-iN)([^ ]*?)($CODA)",
+        _moved(
+            "WH[A-Z]*",
+            lambda g, lab: f"R-aN-iN-lN-f{lab}",
+            lambda g, i: f"V{g[1]}-g{{R-aN}}{i}-lI-fNIL",
+        ),
+    ),
+    (
+        r"\^(N(?!-aD))([^ ]*?)($CODA) <(WHNP)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (.*\[-NONE- *\*T\*\6\].*)\^",
+        r"(N(?!-aD))([^ ]*?)($CODA)",
+        _moved(
+            "WHNP", lambda g, lab: f"N{g[1]}-b{{V-gN}}-lI-f{lab}", lambda g, i: f"V-gN{i}-lA-fNIL"
+        ),
+    ),
+    (
+        r"\^(N(?!-aD))([^ ]*?)($CODA) <(WH[A-Z]*)([^ ]*)(-[0-9]+)((?![0-9])[^>]*)> (.*\[-NONE- *\*T\*\6\].*)\^",
+        r"(N(?!-aD))([^ ]*?)($CODA)",
+        _moved(
+            "WH[A-Z]*",
+            lambda g, lab: f"N{g[1]}-b{{V-g{{R-aN}}}}-lI-f{lab}",
+            lambda g, i: f"V-g{{R-aN}}{i}-lA-fNIL",
+        ),
+    ),
+]
+
+_INDEXED += [
+    (
+        r"\^(V\-iN)([^ ]*?)($CODA) <(WHNP[^ ]*)(-[0-9]+)([^>]*)> <S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] ([^>]*\[-NONE- \*T\*\5\][^>]*)>\^",
+        r"(V\-iN)([^ ]*?)($CODA)",
+        _moved(
+            "WHNP",
+            lambda g, lab: f"N-iN-lN-f{lab}",
+            lambda g, i: f"I-aN-gN{i}-lI-fNIL",
+            maximal=False,
+            subject=True,
+            two=True,
+        ),
+    ),
+    (
+        r"\^(V\-iN)([^ ]*?)($CODA) <(WH[^ ]*)(-[0-9]+)([^>]*)> <S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] ([^>]*\[-NONE- \*T\*\5\][^>]*)>\^",
+        r"(V\-iN)([^ ]*?)($CODA)",
+        _moved(
+            "WH",
+            lambda g, lab: f"R-aN-iN-lN-f{lab}",
+            lambda g, i: f"I-aN-g{{R-aN}}{i}-lI-fNIL",
+            maximal=False,
+            subject=True,
+            two=True,
+        ),
+    ),
+    (
+        r"\^(N(?!-aD))([^ ]*?)($CODA) <(WHNP[^ ]*)(-[0-9]+)([^>]*)> <S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] ([^>]*\[-NONE- \*T\*\5\][^>]*)>\^",
+        r"(N(?!-aD))([^ ]*?)($CODA)",
+        _moved(
+            "WHNP",
+            lambda g, lab: f"N{g[1]}-b{{I-aN-gN}}-lI-f{lab}",
+            lambda g, i: f"I-aN-gN{i}-lA-fNIL",
+            maximal=False,
+            subject=True,
+            two=True,
+        ),
+    ),
+    (
+        r"\^(N(?!-aD))([^ ]*?)($CODA) <(WH[^ ]*)(-[0-9]+)([^>]*)> <S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] ([^>]*\[-NONE- \*T\*\5\][^>]*)>\^",
+        r"(N(?!-aD))([^ ]*?)($CODA)",
+        _moved(
+            "WH",
+            lambda g, lab: f"N{g[1]}-b{{I-aN-g{{R-aN}}}}-lI-f{lab}",
+            lambda g, i: f"I-aN-g{{R-aN}}{i}-lA-fNIL",
+            maximal=False,
+            subject=True,
+            two=True,
+        ),
+    ),
+]
+_HAND.update(_whole(pattern, label, make) for pattern, label, make in _INDEXED)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# Last children tied to a `*ICH*-n` or `*RNR*-n` trace among the other
+# children: the last trace whose index fits is the one the regex takes.
+
+
+def _trace_indices(nodes, kind: str, digits: str = "+") -> list[str]:
+    """The `-n` of the `[-NONE- *KIND*-n]` traces at or below `nodes`, last first."""
+    found = []
+    for word in _trace_words(nodes):
+        if word.startswith(kind):
+            index = word[len(kind) :]
+            if re.fullmatch(f"-[0-9]{digits}", index):
+                found.append(index)
+    return found[::-1]
+
+
+def _extraposed(child_test, other, child_label, head=_HEAD3, kind="*ICH*", digits="+"):
+    """A last child that `child_test(split, index)` accepts for a trace in the others."""
+
+    def make(node, g):
+        children = node.children
+        if len(children) < 2:
+            return False
+        split, others = children[-1], children[:-1]
+        for index in _trace_indices(others, kind, digits):
+            rest = child_test(split, index)
+            if rest is None:
+                return None
+            if rest is not False:
+                break
+        else:
+            return False
+        node.label = head(g)
+        node.children = [_angle(other(g, index), others), _angle(child_label(split.label), rest)]
+        return True
+
+    return _spaced_none(make)
+
+
+def _relative_ending(split, index):
+    if not split.label.endswith(index) or len(split.label) < 4 + len(index):
+        return False
+    found = _relative(split)
+    return split.children if found else found
+
+
+def _subject_s_ending(split, index):
+    if not split.label.startswith("S") or not split.label.endswith(index):
+        return False
+    if len(split.label) < 1 + len(index) or len(split.children) < 2:
+        return False
+    return split.children[1:] if _empty_subject_star(split.children[0]) else False
+
+
+def _that_ending(split, index):
+    if not split.label.startswith("SBAR") or not split.label.endswith(index):
+        return False
+    if len(split.label) < 4 + len(index) or not split.children:
+        return False
+    first = split.children[0]
+    if _node(first) and first.label in ("IN", "DT") and _only_word(first) == "that":
+        return split.children
+    return False
+
+
+def _vp_pp_ending(split, index):
+    label = split.label
+    if (
+        not label.startswith(("VP", "PP"))
+        or not label.endswith(index)
+        or len(label) < 2 + len(index)
+    ):
+        return False
+    if not split.children:
+        return False
+    first = split.children[0]
+    if _node(first, "IN") and first.children and _word(first.children[0]):
+        if first.children[0].startswith("of"):
+            return False
+    return split.children
+
+
+def _s_containing(split, index):
+    return split.children if split.label.startswith("S") and index in split.label[1:] else False
+
+
+def _np_containing(prefix):
+    def test(split, index):
+        label = split.label
+        return (
+            split.children if label.startswith(prefix) and index in label[len(prefix) :] else False
+        )
+
+    return test
+
+
+_SQ_RN = r"([SQCFVIBLAGRN])([^ ]*?)($CODA)"
+_EXTRAPOSED = [
+    (
+        r"\^([SQCFVIBLAGR])([^ ]*?)($CODA) (<.*\[-NONE- \*ICH\*(-[0-9]+)\].*) <(SBAR[^ ]*\5 $SUITABLE_REL_CLAUSE)>\^",
+        _SQ_R,
+        _extraposed(
+            lambda s, i: _relative_ending(s, i) if s.label.startswith("SBAR") else False,
+            lambda g, i: f"{g[0]}{g[1]}-h{{C-rN}}{i}-lI-fNIL",
+            lambda lab: f"C-rN-lN-f{lab}",
+        ),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ x]*?)($CODA) (<.*\[-NONE- \*ICH\*(-[0-9]+)\].*) <(S[^ ]*\5) \[NP[^ ]* \[-NONE- \*\]\] ([^>]*)>\^",
+        r"([SQCFVIBLAGRN])([^ x]*?)($CODA)",
+        _extraposed(
+            _subject_s_ending,
+            lambda g, i: f"{g[0]}{g[1]}-h{{I-aN}}{i}-lI-fNIL",
+            lambda lab: f"I-aN-lN-f{lab}",
+        ),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ ]*?)($CODA) (<.*\[-NONE- \*ICH\*(-[0-9]+)\].*) <(SBAR[^ ]*\5 \[(?:IN|DT) that\][^>]*)>\^",
+        _SQ_RN,
+        _extraposed(
+            _that_ending, lambda g, i: f"{g[0]}{g[1]}-hC{i}-lI-fNIL", lambda lab: f"C-lN-f{lab}"
+        ),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ ]*?)($CODA) (<.*\[-NONE- \*ICH\*(-[0-9]+)\].*) <([VP]P[^ ]*\5 (?!\[IN of)[^>]*)>\^",
+        _SQ_RN,
+        _extraposed(
+            _vp_pp_ending,
+            lambda g, i: f"{g[0]}{g[1]}-h{{R-aN}}{i}-lI-fNIL",
+            lambda lab: f"R-aN-lN-f{lab}",
+        ),
+    ),
+    (
+        r"\^(S)([^ ]*?)($CODA) (<.*\[-NONE- \*ICH\*(-[0-9]+)\].*) <(S)([^ ]*)\5([^>]*)>\^",
+        r"(S)([^ ]*?)($CODA)",
+        _extraposed(
+            _s_containing,
+            lambda g, i: f"V-hS{i}{g[1]}-lI-fNIL",
+            lambda lab: f"S-lN-f{lab}",
+            head=lambda g: f"{g[0]}{g[1]}{g[2]}-modeverused?",
+        ),
+    ),
+    (
+        r"\^([^ ]*?)($CONJCODA) (<.*\[-NONE- \*RNR\*(-[0-9]*)\].*) <NP([^ ]*\4[^>]*)>\^",
+        r"([^ ]*?)($CONJCODA)",
+        _extraposed(
+            _np_containing("NP"),
+            lambda g, i: f"{g[0]}-hN{i}-lI-fNIL",
+            lambda lab: f"N-lN-fNS{lab[2:]}",
+            head=lambda g: f"{g[0]}{g[1]}",
+            kind="*RNR*",
+            digits="*",
+        ),
+    ),
+    (
+        r"\^([^ ]*?)($CONJCODA) (<.*\[-NONE- \*RNR\*(-[0-9]*)\].*) <((?:PP)[^ ]*\4[^>]*)>\^",
+        r"([^ ]*?)($CONJCODA)",
+        _extraposed(
+            _np_containing("PP"),
+            lambda g, i: f"{g[0]}-lI-fNIL",
+            lambda lab: f"A-aN-lM-f{lab}",
+            head=lambda g: f"{g[0]}{g[1]}",
+            kind="*RNR*",
+            digits="*",
+        ),
+    ),
+]
+
+
+def _only_trace(child, word: str) -> bool:
+    """`child` holds just `[-NONE- word]`."""
+    return _trace_only(child, lambda w: w == word)
+
+
+def _adverb_gap(node, g):
+    """`-g{R-aN}-n` over a last `ADVP [-NONE- *T*-n]`, the index fitting the label."""
+    children = node.children
+    if len(children) < 2:
+        return False
+    split = children[-1]
+    if not split.label.startswith("ADVP") or "-PRD" in split.label[4:]:
+        return False
+    if len(split.children) != 1 or not _node(split.children[0], "-NONE-"):
+        return False
+    word = _only_word(split.children[0])
+    if word is None or not re.fullmatch(r"\*T\*-[0-9]+", word):
+        return False
+    index = word[3:]
+    label = re.fullmatch(
+        interpolate(
+            r"([SQCFVIBLAGR][^ ]*?)(-g\{R-aN})(" + re.escape(index) + r")($CODA)", rules.VARIABLES
+        ),
+        node.label,
+    )
+    if label is None:
+        return False
+    node.children = [
+        _angle(f"{label[1]}-lI-fNIL", children[:-1]),
+        _angle(f"R-aN-lM-f{split.label}", split.children),
+    ]
+    return True
+
+
+def _ich_infinitive(node, g):
+    """`-h{I-aN}-n` over a last `S [-NONE- *ICH*-n]`, the index fitting the label."""
+    children = node.children
+    if len(children) < 2:
+        return False
+    split = children[-1]
+    if not split.label.startswith("S") or len(split.children) != 1:
+        return False
+    if not _node(split.children[0], "-NONE-"):
+        return False
+    word = _only_word(split.children[0])
+    if word is None or not re.fullmatch(r"\*ICH\*-[0-9]+", word):
+        return False
+    index = word[5:]
+    label = re.fullmatch(
+        interpolate(
+            r"([VIBLAGRN])([^ ]*?)-h\{(I-aN)\}(" + re.escape(index) + r")([^ ]*?)($CODA)",
+            rules.VARIABLES,
+        ),
+        node.label,
+    )
+    if label is None:
+        return False
+    node.children = [
+        _angle(f"{label[1]}{label[2]}-k{{I-aN}}-lI-fNIL", children[:-1]),
+        _angle(f"I-aN-lA-f{split.label}", split.children),
+    ]
+    return True
+
+
+def _edge_trace(node: Marked, test) -> bool | None:
+    """Whether the `[...]` text of `node` before its first `]` reaches a node `test` accepts,
+    with no node opening after it: `[^>\\]]*TARGET[^>\\[]*` over the node's text.
+    """
+    for i, child in enumerate(node.children):
+        if isinstance(child, str):
+            continue
+        if child.spacing is not None:
+            return None
+        if any(isinstance(c, Marked) for c in node.children[i + 1 :]):
+            return False
+        if test(child):
+            return True
+        return _edge_trace(child, test)
+    return False
+
+
+def _drop_filled_gap(node, g):
+    """`-h{C-rN}-n` or `-h{I-aN}-n` over a last `SBAR` that ends in its `*T*-n` or `*ICH*-n`."""
+    children = node.children
+    if len(children) < 2 or not children[-1].label.startswith("SBAR"):
+        return False
+    found = re.match(r"[SQCFVIBLAGRN](?:-h\{C-rN}|-h\{I-aN})(-[0-9]+)", node.label)
+    if found is None or " " in node.label:
+        return False
+    digits = found[1]
+    for stop in range(len(digits), 1, -1):
+        index = digits[:stop]
+        words = (f"*T*{index}", f"*ICH*{index}")
+        reached = _edge_trace(
+            children[-1], lambda c, w=words: _node(c, "-NONE-") and _only_word(c) in w
+        )
+        if reached is None:
+            return None
+        if reached:
+            break
+    else:
+        return False
+    del children[-1]
+    _send_back(node)
+    return True
+
+
+_EXTRAPOSED_WHOLE = [
+    _whole(
+        r"\^([SQCFVIBLAGR][^ ]*?)(-g\{R-aN})(-[0-9]+)($CODA) (<.*) <(ADVP(?![^ ]*-PRD)[^ ]* \[-NONE- \*T\*\3\])>\^",
+        None,
+        _adverb_gap,
+    ),
+    _whole(
+        r"\^([VIBLAGRN])([^ ]*?)-h\{(I-aN)\}(-[0-9]+)([^ ]*?)($CODA) (.*) <(S[^ ]* \[-NONE- \*ICH\*\4\])>\^",
+        None,
+        _ich_infinitive,
+    ),
+    _whole(
+        r"\^([SQCFVIBLAGRN])(-h\{C-rN}|-h\{I-aN})(-[0-9]+)([^ ]*) (<.*) <SBAR[^>\]]*\[-NONE- \*(?:T|ICH)\*\3\][^>\[]*>\^",
+        None,
+        _spaced_none(_drop_filled_gap),
+    ),
+]
+_HAND.update(_whole(pattern, label, make) for pattern, label, make in _EXTRAPOSED)
+_HAND.update(_EXTRAPOSED_WHOLE)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# More first and last children, each rule a function on the node's children.
+
+
+def _internal_index(split) -> str | None | bool:
+    """For `(PRN|S(?![A-Z]))[^>]* \\[S[^>]*\\[-NONE- \\*INTERNAL\\*(-[0-9]+)`, the index, or `False`.
+
+    The regex takes the last `*INTERNAL*-n` trace with a node labeled `S...`
+    before it in line order.
+    """
+    label = split.label
+    if not (label.startswith("PRN") or (label.startswith("S") and not label[1:2].isupper())):
+        return False
+    seen_s = False
+    found = False
+
+    def visit(node):
+        nonlocal seen_s, found
+        for child in node.children:
+            if isinstance(child, str):
+                continue
+            if child.spacing is not None:
+                raise _Spaced
+            if child.label == "-NONE-" and seen_s and child.children and _word(child.children[0]):
+                matched = re.match(r"\*INTERNAL\*(-[0-9]+)", child.children[0])
+                if matched:
+                    found = matched[1]
+            if child.label.startswith("S"):
+                seen_s = True
+            visit(child)
+
+    try:
+        visit(split)
+    except _Spaced:
+        return None
+    return found
+
+
+def _sbar_in(split) -> bool:
+    """`SBAR[^ ]* \\[IN (?!that)`: an `SBAR` whose first child is an `IN` not starting with `that`."""
+    if not split.label.startswith("SBAR") or not split.children:
+        return False
+    first = split.children[0]
+    if not _node(first, "IN") or not first.children:
+        return False
+    return not (_word(first.children[0]) and first.children[0].startswith("that"))
+
+
+def _rewrite(node, head, children) -> bool:
+    node.label = head
+    node.children = children
+    return True
+
+
+def _gap_first(prefix: str, gap):
+    """A first `<PREFIX...-n [-NONE- ...] ...>` dropped; the rest becomes `gap(g, n)`."""
+    index = re.compile(prefix + r"[^ ]*(-[0-9]+)")
+
+    def make(node, g):
+        children = node.children
+        if len(children) < 2:
+            return False
+        lead = children[0]
+        found = index.match(lead.label)
+        if found is None or not lead.children or not _node(lead.children[0], "-NONE-"):
+            return False
+        if not lead.children[0].children:
+            return False
+        node.children = [_angle(gap(g, found[1]), children[1:])]
+        return True
+
+    return make
+
+
+def _question_trace(node, g):
+    children = node.children
+    if len(children) < 2:
+        return False
+    lead = children[0]
+    if not lead.label.startswith("NP") or len(lead.children) != 1:
+        return False
+    if not _node(lead.children[0], "-NONE-"):
+        return False
+    word = _only_word(lead.children[0])
+    if word is None or not re.fullmatch(r"\*T\*-[0-9]+", word):
+        return False
+    label = re.fullmatch(
+        interpolate(r"(Q)([^ ]*-gN(" + re.escape(word[3:]) + r")[^ ]*?)($CODA)", rules.VARIABLES),
+        node.label,
+    )
+    if label is None:
+        return False
+    return _rewrite(node, f"{label[1]}{label[2]}{label[4]}", [_angle("V-aN-fNIL", children[1:])])
+
+
+def _expletive(node, g):
+    children = node.children
+    if len(children) < 2:
+        return False
+    lead = children[0]
+    if not lead.label.startswith("NP") or len(lead.children) != 1:
+        return False
+    ex = lead.children[0]
+    if not _node(ex, "EX") or not ex.children or not all(_word(w) for w in ex.children):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [_angle("A-aN-lA-fEX", ex.children), _angle(f"V{g[1]}-a{{A-aN}}-lI-fNIL", children[1:])],
+    )
+
+
+def _internal(side: str):
+    def make(node, g):
+        children = node.children
+        if len(children) < 2:
+            return False
+        split = children[0] if side == "first" else children[-1]
+        rest = children[1:] if side == "first" else children[:-1]
+        index = _internal_index(split)
+        if not index:
+            return index
+        moved = _angle(f"V-gS{index}-lN-f{split.label}", split.children)
+        kept = _angle(f"{g[0]}{g[1]}-lI-fNIL", rest)
+        return _rewrite(
+            node, f"{g[0]}{g[1]}{g[2]}", [moved, kept] if side == "first" else [kept, moved]
+        )
+
+    return make
+
+
+def _subject_s(node, g):
+    children = node.children
+    if len(children) < 2:
+        return False
+    lead = children[0]
+    if not lead.label.startswith("S") or lead.label[1:2].isupper():
+        return False
+    if not any(c.label.startswith("VP") for c in children[1:]):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"V-lN-f{lead.label}", lead.children),
+            _angle(f"{g[0]}{g[1]}-lI-fNIL", children[1:]),
+        ],
+    )
+
+
+def _in_jj(node, g):
+    children = node.children
+    if len(children) < 3:
+        return False
+    if not children[0].label.startswith("IN") or not children[1].label.startswith("JJ"):
+        return False
+    if children[2].label.startswith("CC"):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [_angle("R-aN-lM-fNIL", children[:2]), _angle(f"{g[0]}{g[1]}-lI-fNIL", children[2:])],
+    )
+
+
+def _wh_adverbial(node, g):
+    children = node.children
+    if len(children) < 2:
+        return False
+    lead = children[0]
+    if not lead.label.startswith(("SBAR-ADV", "SBAR-TMP")) or not lead.children:
+        return False
+    if not _node(lead.children[0]) or not lead.children[0].label.startswith("WH"):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"V-rN-lN-f{lead.label}", lead.children),
+            _angle(f"{g[0]}{g[1]}-lI-fNIL", children[1:]),
+        ],
+    )
+
+
+def _colon_modifier(node, g):
+    children = node.children
+    if len(children) < 3:
+        return False
+    lead, colon = children[0], children[1]
+    label = lead.label
+    if not (
+        label.startswith(("PP", "RB", "ADVP", "CC", "FRAG", "NP"))
+        or any(t in label for t in ("-ADV", "-LOC", "-TMP"))
+        or _sbar_in(lead)
+    ):
+        return False
+    if _only_word(colon) != ":":
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle("R-aN-lM-fNIL", [_angle(f"R-aN-lI-f{label}", lead.children), colon]),
+            _angle(f"{g[0]}{g[1]}-lI-fNIL", children[2:]),
+        ],
+    )
+
+
+_FIRST_WHOLE = [
+    (
+        r"\^([CV](?:-rN))([^ ]*?)(-[fghjlirp][^ ]*) <WHNP[^ ]*(-[0-9]+)[^ ]* \[-NONE- [^>]*> (<.*)\^",
+        r"([CV](?:-rN))([^ ]*?)(-[fghjlirp][^ ]*)",
+        _gap_first("WHNP", lambda g, i: f"V{g[1]}-gN{i}-lI-fNIL"),
+    ),
+    (
+        r"\^([CV](?:-rN))([^ ]*?)(-[fghjlrp][^ ]*) <WH[^ ]*(-[0-9]+)[^ ]* \[-NONE- [^>]*> (<.*)\^",
+        r"([CV](?:-rN))([^ ]*?)(-[fghjlrp][^ ]*)",
+        _gap_first("WH", lambda g, i: f"V{g[1]}-g{{R-aN}}{i}-lI-fNIL"),
+    ),
+    (
+        r"\^(C)([^ ]*?)($CODA) <WH[^ ]*(-[0-9]+)[^ ]* \[-NONE- [^>]*> (<.*)\^",
+        r"(C)([^ ]*?)($CODA)",
+        _gap_first("WH", lambda g, i: f"V{g[1]}-gN{i}-lI-fNIL"),
+    ),
+    (
+        r"\^(Q)([^ ]*-gN(-[0-9]+)[^ ]*?)($CODA) <NP[^ ]* \[-NONE- \*T\*\3\]> (<.*)\^",
+        None,
+        _question_trace,
+    ),
+    (
+        r"\^([SCFV](?!-a))((?!-[cp])[^ ]*?)($CODA) <NP[^ ]* \[EX ([^\]\[]*)\]> (<.*)\^",
+        _SCFV,
+        _expletive,
+    ),
+    (
+        r"\^([SQCFVIBLAGR](?:-aN)?)((?!-[cp])[^ a]*?)($CODA) <(PRN|S(?![A-Z]))([^>]* \[S[^>]*\[-NONE- \*INTERNAL\*(-[0-9]+)[^>]*)> (<.*)\^",
+        r"([SQCFVIBLAGR](?:-aN)?)((?!-[cp])[^ a]*?)($CODA)",
+        _internal("first"),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) <(PRN|S(?![A-Z]))([^>]* \[S[^>]*\[-NONE- \*INTERNAL\*(-[0-9]+)[^>]*)> (<.*)\^",
+        _N,
+        _internal("first"),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ ]*?)($CODA) (<.*) <(PRN|S(?![A-Z]))([^>]* \[S[^>]*\[-NONE- \*INTERNAL\*(-[0-9]+)[^>]*)>\^",
+        _SQ_RN,
+        _internal("last"),
+    ),
+    (
+        r"\^(V-aN(?!-x))((?!-[cp])[^ ]*?)($CODA) <(S(?![A-Z]))([^>]*)> (.*<VP.*)\^",
+        r"(V-aN(?!-x))((?!-[cp])[^ ]*?)($CODA)",
+        _subject_s,
+    ),
+    (
+        r"\^([SQCFVIBLAGN](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA) (<IN[^>]*> <JJ[^>]*>) (?!<CC)(<.*)\^",
+        r"([SQCFVIBLAGN](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA)",
+        _in_jj,
+    ),
+    (
+        r"\^([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA) <(SBAR(?:-ADV|-TMP)[^ ]* \[WH)([^>]*)> (<.*)\^",
+        r"([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA)",
+        _wh_adverbial,
+    ),
+    (
+        r"\^([SQCFVIBLAG](?!-a))((?!-[cp])[^ ]*?)($CODA) <(PP|RB|ADVP|CC|FRAG|NP|[^ ]*-ADV|[^ ]*-LOC|[^ ]*-TMP|SBAR[^ ]* \[IN (?!that))([^>]*)> <([^ ]*) (:)> (<.*)\^",
+        r"([SQCFVIBLAG](?!-a))((?!-[cp])[^ ]*?)($CODA)",
+        _colon_modifier,
+    ),
+]
+_HAND.update(_whole(pattern, label, make) for pattern, label, make in _FIRST_WHOLE)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+def _last(test, other, child, head=_HEAD3, minimum=2):
+    """A last child that `test(split, others)` accepts; `child(split)` gives its new node."""
+
+    def make(node, g):
+        children = node.children
+        if len(children) < minimum:
+            return False
+        split, others = children[-1], children[:-1]
+        passed = test(split, others)
+        if not passed:
+            return passed
+        return _rewrite(node, head(g), [_angle(other(g), others), child(split, g)])
+
+    return make
+
+
+def _relabel(prefix: str, cut: int = 0):
+    return lambda split, g: _angle(f"{prefix}{split.label[cut:]}", split.children)
+
+
+def _wrapped(outer: str, prefix: str):
+    return lambda split, g: _angle(outer, [_angle(f"{prefix}{split.label}", split.children)])
+
+
+def _last_two(first, second, other, wrap, minimum=3, head=_HEAD3):
+    """The last two children, accepted by `first` and `second`, wrapped in a new `wrap` node."""
+
+    def make(node, g):
+        children = node.children
+        if len(children) < minimum:
+            return False
+        a, b = children[-2], children[-1]
+        if not first(a) or not second(b):
+            return False
+        return _rewrite(node, head(g), [_angle(other(g), children[:-2]), _angle(wrap, [a, b])])
+
+    return make
+
+
+def _ends_with_so(node) -> bool:
+    """`[^>\\]]* so\\]*`: the text runs to a last word `so` with no node closing before it."""
+    items = node.children
+    if not items or any(isinstance(c, Marked) for c in items[:-1]):
+        return False
+    last = items[-1]
+    if isinstance(last, str):
+        return last == "so"
+    return last.spacing is None and _ends_with_so(last)
+
+
+def _first_to_before_vb(split) -> bool | None:
+    """`VP(?:(?!\\[VB)[^>])*\\[TO`: in line order, a node labeled `TO...` before any `VB...`."""
+
+    def visit(node):
+        for child in node.children:
+            if isinstance(child, str):
+                continue
+            if child.spacing is not None:
+                raise _Spaced
+            if child.label.startswith("TO"):
+                return True
+            if child.label.startswith("VB"):
+                return False
+            found = visit(child)
+            if found is not None:
+                return found
+        return None
+
+    try:
+        return bool(visit(split))
+    except _Spaced:
+        return None
+
+
+def _has_child(*prefixes):
+    return lambda others: any(c.label.startswith(prefixes) for c in others)
+
+
+def _ends_word(word):
+    """`.* WORD>.*`: some child's last item is `word`."""
+    return lambda others: any(c.children and c.children[-1] == word for c in others)
+
+
+def _predicative_np(split, others):
+    label = split.label
+    if label.startswith("NP") and not re.match(r"NP-(ADV|TMP|LOC|DIR|MNR|PRP|VOC)", label):
+        return True
+    return "-PRD" in label[1:]
+
+
+def _sbar_adverbial(split, others):
+    label = split.label
+    if "-PRD" in label or not label.startswith("SBAR"):
+        return False
+    if any(t in label[4:] for t in ("-ADV", "-LOC", "-TMP", "-CLR")):
+        return True
+    children = split.children
+    i = 0
+    while i < len(children):
+        child = children[i]
+        if (
+            _node(child, "IN")
+            and child.children
+            and not (_word(child.children[0]) and child.children[0].startswith("that"))
+        ):
+            return True
+        short = _node(child) and (
+            _only_word(child) is not None
+            or (
+                len(child.children) == 1
+                and _node(child.children[0])
+                and _only_word(child.children[0]) is not None
+            )
+        )
+        if not short:
+            return False
+        i += 1
+    return False
+
+
+def _when_whether(split, others):
+    label = split.label
+    if label.startswith("SBAR") and "-NOM" in label[4:]:
+        return True
+    if label != "SBAR":
+        return False
+    found = _leftmost(split)
+    if found is None:
+        return None
+    path, word = found
+    return any("when" in t or "whether" in t for t in [*(n.label for n in path[1:]), word])
+
+
+_GERUND_SUBJECT = re.compile(r"S(?:[-=][^ ]*)?-NOM(?![^ ]*-TMP)[^ ]*")
+
+
+def _gerund(node, g):
+    children = node.children
+    if len(children) < 2:
+        return False
+    split = children[-1]
+    if not _GERUND_SUBJECT.fullmatch(split.label) or not split.children:
+        return False
+    subject = split.children[0]
+    if not _node(subject) or not subject.label.startswith("NP-SBJ") or len(subject.children) != 1:
+        return False
+    trace = subject.children[0]
+    if not _node(trace, "-NONE-") or not trace.children:
+        return False
+    if not all(_word(w) for w in trace.children):
+        return False
+    return _rewrite(
+        node,
+        "".join(g[:4]),
+        [
+            _angle(f"{g[0]}{g[1]}-b{{G-aN}}-lI-fNIL", children[:-1]),
+            _angle(f"G-aN{g[2]}-lA-f{split.label}", split.children[1:]),
+        ],
+    )
+
+
+_NO_MATTER = re.compile(r"(NP|DT|NN|WHNP|S[^ ]*-NOM)(?![^ ]*-ADV|[^ ]*-TMP)")
+
+
+def _no_matter(node, g):
+    children = node.children
+    if len(children) != 2:
+        return False
+    no, split = children
+    if no.label != "DT" or _only_word(no) not in ("no", "No"):
+        return False
+    if _NO_MATTER.match(split.label) is None:
+        return False
+    last = split.children[-1] if split.children else split.label
+    if not isinstance(last, str) or not last.endswith("matter"):
+        return False
+    return _rewrite(
+        node,
+        "".join(g[:4]),
+        [
+            _angle(f"{g[0]}{g[1]}{g[2]}-bN-lI-fNIL", [no]),
+            _angle(f"N-lA-f{split.label}", split.children),
+        ],
+    )
+
+
+def _had(node, g):
+    children = node.children
+    if len(children) < 2:
+        return False
+    had = children[0]
+    if had.label != "VBD" or _only_word(had) != "had":
+        return False
+    rest = children[1:]
+    nps = [i for i, c in enumerate(rest) if c.label.startswith("NP")]
+    if not nps or not any(c.label.startswith("VP") for c in rest[nps[0] + 1 :]):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [_angle(f"{g[0]}{g[1]}-bL-lI-fNIL", [had]), _angle("L-lA-fNIL", rest)],
+    )
+
+
+def _gerund_phrase(last):
+    def make(node, g):
+        children = node.children
+        if len(children) < 2 or not last(children[-1].label):
+            return False
+        if not any(c.label.startswith("VBG") for c in children[:-1]):
+            return False
+        return _rewrite(node, f"{g[0]}{g[1]}{g[2]}", [_angle(f"G-aN{g[1]}-lI-fNIL", children)])
+
+    return make
+
+
+def _determiner_adverb(node, g):
+    children = node.children
+    if len(children) != 2:
+        return False
+    dt, rb = children
+    if not dt.label.startswith("DT"):
+        return False
+    cut = 2 if rb.label.startswith("RB") else 4 if rb.label.startswith("ADJP") else 0
+    if not cut:
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"N-b{{N-aD}}-lI-f{dt.label[2:]}", dt.children),
+            _angle(f"N-aD{g[1]}-lA-f{rb.label[cut:]}", rb.children),
+        ],
+    )
+
+
+def _expletive_trace(node, g):
+    children = node.children
+    if len(children) < 2:
+        return False
+    split = children[-1]
+
+    def target(c):
+        if not c.label.endswith("-NONE-") or not c.children:
+            return False
+        return (
+            _word(c.children[0])
+            and c.children[0].startswith("*EXP*")
+            and all(_word(w) for w in c.children)
+        )
+
+    if target(split):
+        found = True
+    else:
+        found = _edge_trace(split, lambda c: _node(c) and target(c))
+    if not found:
+        return found
+    return _rewrite(
+        node, f"{g[0]}e{g[1]}{g[2]}", [_angle(f"{g[0]}e{g[1]}-lI-fNIL", children[:-1]), split]
+    )
+
+
+def _that_clause(node, g):
+    children = node.children
+    if len(children) < 3:
+        return False
+    that, clause = children[-2], children[-1]
+    if that.label != "IN" or _only_word(that) != "that" or not clause.label.startswith("S"):
+        return False
+    node.children = [*children[:-2], _angle("SBAR", [that, clause])]
+    _send_back(node)
+    return True
+
+
+_BRACKET = re.compile(r"-[LR].B-")
+
+
+def _bracketed_small_clause(node, g):
+    children = node.children
+    if len(children) < 4:
+        return False
+    left, clause, right = children[-3:]
+    if not (re.fullmatch(r"-L.B-", left.label) and re.fullmatch(r"-L.B-", _only_word(left) or "")):
+        return False
+    if not (
+        re.fullmatch(r"-R.B-", right.label) and re.fullmatch(r"-R.B-", _only_word(right) or "")
+    ):
+        return False
+    label = clause.label
+    if not (
+        label.startswith("S-TOBE") and len(label) > 7 and label[6] in "VIBA" and label[7] == "S"
+    ):
+        return False
+    if not clause.children:
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"{g[0]}{g[1]}-lI-fNIL", children[:-3]),
+            _angle(f"{label[6]}-lN-f{label}", [left, *clause.children, right]),
+        ],
+    )
+
+
+def _conjoined_small_clause(node, g):
+    children = node.children
+    if len(children) < 3:
+        return False
+    clause = children[-1]
+    label = clause.label
+    if not (
+        label.startswith("S-TOBE") and len(label) > 7 and label[6] in "VIBA" and label[7] == "S"
+    ):
+        return False
+    if not clause.children:
+        return False
+    for extra in (0, 1):
+        at = len(children) - 2 - extra
+        if at < 1:
+            break
+        punct = children[at]
+        if _only_word(punct) not in ("--", ",", ":", ";"):
+            continue
+        middle = children[at + 1 : -1]
+        if extra:
+            m = middle[0]
+            ok = (m.label == "``" and _only_word(m) == "``") or (
+                m.label == "ADVP" and _only_word(m) is not None
+            )
+            if not ok:
+                continue
+        kind = label[6]
+        return _rewrite(
+            node,
+            f"{g[0]}{g[1]}{g[2]}",
+            [
+                _angle(f"{g[0]}{g[1]}-lC-fNIL", children[:at]),
+                _angle(
+                    f"{kind}-c{kind}-fNIL",
+                    [
+                        _angle("X-cX-dX", punct.children),
+                        _angle(f"{kind}-lC-f{label}", [*middle, *clause.children]),
+                    ],
+                ),
+            ],
+        )
+    return False
+
+
+def _last_colon(node, g):
+    children = node.children
+    for i in range(len(children) - 2, 0, -1):
+        if _only_word(children[i]) == ":":
+            return _rewrite(
+                node,
+                f"{g[0]}{g[1]}{g[2]}",
+                [
+                    _angle(f"{g[0]}{g[1]}-lI-fNIL", children[:i]),
+                    _angle("A-aN-lM-fNIL", children[i:]),
+                ],
+            )
+    return False
+
+
+_TOBE_VS = lambda c: c.label.startswith("S-TOBEVS")  # noqa: E731
+_VIBLAGR = r"([VIBLAGR]-aN(?!-x))([^ ]*?)($CODA)"
+_AUX = r"(Q|[VIBLAGR]-aN(?!-x))([ce]?)($CODA)"
+_LAST_WHOLE = [
+    (
+        r"\^([VIBLG]-a\{.-aN\})($CODA) (<.*) <(NP(?!-(ADV|TMP|LOC|DIR|MNR|PRP|VOC))|[^ ]+-PRD)([^>]*)>\^",
+        r"([VIBLG]-a\{.-aN\})($CODA)",
+        _last(
+            _predicative_np,
+            lambda g: f"{g[0]}-bN-lI-fNIL",
+            _relabel("N-lA-f"),
+            head=lambda g: f"{g[0]}{g[1]}",
+        ),
+    ),
+    (
+        r"\^([AR]-aN(?!-x))([^ ]*?)($CODA) (<IN[^>]*>) <(JJ)([^>]*)>\^",
+        r"([AR]-aN(?!-x))([^ ]*?)($CODA)",
+        _last(
+            lambda s, o: len(o) == 1 and o[0].label.startswith("IN") and s.label.startswith("JJ"),
+            lambda g: f"{g[0]}{g[1]}-b{{A-aN}}-lI-fNIL",
+            _relabel("A-aN-lA-f"),
+        ),
+    ),
+    (
+        r"\^([VIBLAGR]-aN(?!-x))([^ ]*?)($CODA) (<.*) (<(?:IN|TO)[^>]*> <NP[^>]*>)\^",
+        _VIBLAGR,
+        _last_two(
+            lambda a: a.label.startswith(("IN", "TO")),
+            lambda b: b.label.startswith("NP"),
+            _REST_LABEL,
+            "R-aN-lM-fNIL",
+        ),
+    ),
+    (
+        r"\^([SQCFVIBLAGR])([^ x]*?)($CODA) (<.*) (<[^>\]]* so\]*> <S-TOBE[V]S[^>]*>)\^",
+        r"([SQCFVIBLAGR])([^ x]*?)($CODA)",
+        _last_two(_ends_with_so, _TOBE_VS, _REST_LABEL, "R-aN-lM-fNIL"),
+    ),
+    (
+        r"\^([SQCFVIBLAGR])([^ x]*?)($CODA) (<.*) (<(?:IN)[^ ]*> <S-TOBE[V]S[^>]*>)\^",
+        r"([SQCFVIBLAGR])([^ x]*?)($CODA)",
+        _last_two(
+            lambda a: a.label.startswith("IN") and not a.children,
+            _TOBE_VS,
+            _REST_LABEL,
+            "R-aN-lM-fNIL",
+        ),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (<.*) (<(?:IN|TO)[^>]*> <S-TOBE[V]S[^>]*>)\^",
+        _N,
+        _last_two(
+            lambda a: a.label.startswith(("IN", "TO")), _TOBE_VS, _REST_LABEL, "A-aN-lM-fNIL"
+        ),
+    ),
+    (
+        r"\^([SQCFVIBLAG](?!-a))([^ ]*?)($CODA) (<.*) (<[^ ]* so> <S(?![A-Z])[^>]*>)\^",
+        r"([SQCFVIBLAG](?!-a))([^ ]*?)($CODA)",
+        _last_two(
+            lambda a: _only_word(a) == "so",
+            lambda b: b.label.startswith("S") and not b.label[1:2].isupper(),
+            _REST_LABEL,
+            "R-aN-lM-fNIL",
+        ),
+    ),
+    (r"\^(N)([^ ]*?)($CODA) (<.*) (<[^ ]* :> <.*)\^", _N, _last_colon),
+    (r"\^(N)([^ ]*?)($CODA) (<.*) (<[^ ]* :> <.*<SBAR[^>]*)\^", _N, lambda node, g: False),
+    (
+        r"\^(N)([^ ]*?)($CODA) (.* being>.*) <(SBAR-NOM|SBAR-PRD)([^>]*)>\^",
+        _N,
+        _last(
+            lambda s, o: s.label.startswith(("SBAR-NOM", "SBAR-PRD")) and _ends_word("being")(o),
+            lambda g: f"{g[0]}{g[1]}-b{{A-aN}}-lI-fNIL",
+            lambda s, g: _angle("A-aN-lA-fNIL", [_angle(f"N-lI-f{s.label}", s.children)]),
+        ),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (.* having>.*) <(VP)([^>]*)>\^",
+        _N,
+        _last(
+            lambda s, o: s.label.startswith("VP") and _ends_word("having")(o),
+            lambda g: f"{g[0]}{g[1]}-b{{L-aN}}-lI-fNIL",
+            _relabel("L-aN-lA-f"),
+        ),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (.*<(?:NP|NN).*) <(VP)([^>]*)>\^",
+        _N,
+        _last(
+            lambda s, o: s.label.startswith("VP") and _has_child("NP", "NN")(o),
+            _REST_LABEL,
+            _relabel("A-aN-lM-f"),
+        ),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (<.*) <(VP(?:(?!\[VB)[^>])*\[TO[^>]*)>\^",
+        _N,
+        _last(
+            lambda s, o: _first_to_before_vb(s) if s.label.startswith("VP") else False,
+            _REST_LABEL,
+            _wrapped("A-aN-lM-fNIL", "I-aN-lI-f"),
+        ),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (<.*) <(RRC|PP|ADJP|ADVP|RB|UCP|[^ ]*-LOC|[^ ]*-TMP|SBAR[^ ]* \[IN (?!that))([^>]*)>\^",
+        _N,
+        _last(
+            lambda s, o: (
+                s.label.startswith(("RRC", "PP", "ADJP", "ADVP", "RB", "UCP"))
+                or "-LOC" in s.label
+                or "-TMP" in s.label
+                or _sbar_in(s)
+            ),
+            _REST_LABEL,
+            _relabel("A-aN-lM-f"),
+        ),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (<.*) <(SBAR[Q]?-LOC|SBAR[Q]?-TMP|SBAR[^ ]* \[IN (?!that))([^>]*)>\^",
+        _N,
+        _last(
+            lambda s, o: (
+                s.label.startswith(("SBAR-LOC", "SBARQ-LOC", "SBAR-TMP", "SBARQ-TMP"))
+                or _sbar_in(s)
+            ),
+            _REST_LABEL,
+            _relabel("A-aN-lM-f"),
+        ),
+    ),
+    (
+        r"\^([SQCFVIBLAGR])([^ ]*?)($CODA) (<.*) <(?![^ ]*-PRD)(SBAR[^ ]*(?:-ADV|-LOC|-TMP|-CLR)|SBAR[^ ]*(?: \[[^ ]* [^ ]*\]| \[[^ ]* \[[^ ]* [^ ]*\]\])* \[IN (?!that))([^>]*)>\^",
+        _SQ_R,
+        _last(_sbar_adverbial, _REST_LABEL, _relabel("R-aN-lM-f")),
+    ),
+    (
+        r"\^([VIBLAGR]-aN(?!-x))([^ ]*?)(-[ir][^- \}]*)?($CODA) (<.*) <(SBAR[^ ]*-NOM|SBAR [^\]]*(?:when|whether))([^>]*)>\^",
+        r"([VIBLAGR]-aN(?!-x))([^ ]*?)(-[ir][^- \}]*)?($CODA)",
+        _last(
+            _when_whether,
+            lambda g: f"{g[0]}{g[1]}-bN-lI-fNIL",
+            lambda s, g: _angle(f"N{g[2]}-lA-f{s.label}", s.children),
+            head=lambda g: "".join(g[:4]),
+        ),
+    ),
+    (
+        r"\^([VIBLAGR]-aN(?!-x))([^ ]*?)(-[ir][^- \}]*)?($CODA) (<.*) <(S(?:[-=][^ ]*)?-NOM(?![^ ]*-TMP)[^ ]*) \[NP-SBJ[^ ]* \[-NONE- [^\]]*\]\]([^>]*)>\^",
+        r"([VIBLAGR]-aN(?!-x))([^ ]*?)(-[ir][^- \}]*)?($CODA)",
+        _gerund,
+    ),
+    (
+        r"\^(R-aN(?!-x))([^ ]*?)(-i[^- \}]*)($CODA) (<DT [Nn]o>) <(NP|DT|NN|WHNP|S[^ ]*-NOM)(?![^ ]*-ADV|[^ ]*-TMP)([^>]*matter)>\^",
+        r"(R-aN(?!-x))([^ ]*?)(-i[^- \}]*)($CODA)",
+        _no_matter,
+    ),
+    (r"\^([VIBLAGR]-aN(?!-x))([^ ]*?)($CODA) (<VBD had>) (.*<NP.*<VP.*)\^", _VIBLAGR, _had),
+    (
+        r"\^(N)([^ ]*?)($CODA) (.*<VBG.* <NP[^>]*>)\^",
+        _N,
+        _gerund_phrase(lambda lab: lab.startswith("NP")),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (.*<VBG.* <S[^ ]*-NOM[^>]*>)\^",
+        _N,
+        _gerund_phrase(lambda lab: lab.startswith("S") and "-NOM" in lab[1:]),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (.*<VBG.* <SBAR[^ ]*-NOM[^>]*>)\^",
+        _N,
+        _gerund_phrase(lambda lab: lab.startswith("SBAR") and "-NOM" in lab[4:]),
+    ),
+    (
+        r"\^(N(?!-a))([^ ]*?)($CODA) <(?:DT)([^>]*)> <(?:RB|ADJP)([^>]*)>\^",
+        r"(N(?!-a))([^ ]*?)($CODA)",
+        _determiner_adverb,
+    ),
+    (
+        r"\^([VIBLAGR]-aN(?!-x)|N(?!c|-a))([^ ]*?)($CODA) (<.*) <([^>\]]*-NONE- \*EXP\*[^>\[]*)>\^",
+        r"([VIBLAGR]-aN(?!-x)|N(?!c|-a))([^ ]*?)($CODA)",
+        _spaced_none(_expletive_trace),
+    ),
+    (r"\^([^ ]*)($CODA) (<.*) (<IN that> <S[^>]*>)\^", r"([^ ]*)($CODA)", _that_clause),
+    (
+        r"\^(S|V\-iN|Q|[VIBLAG](?!-aN(?!e)))([^ ]*?)($CODA) (<.*) (<-L.B- -L.B->) <(S-TOBE([VIBA])S[^ ]*) ([^>]*)> (<-R.B- -R.B->)\^",
+        r"(S|V\-iN|Q|[VIBLAG](?!-aN(?!e)))([^ ]*?)($CODA)",
+        _bracketed_small_clause,
+    ),
+    (
+        r"\^(S|V\-iN|Q|[VIBLAG](?!-aN(?!e)))([^ ]*?)($CODA) (<.*) <[^ ]* (--|,|:|;)> (<`` ``> |<ADVP [^ ]*> )?<(S-TOBE([VIBA])S[^ ]*) ([^>]*)>\^",
+        r"(S|V\-iN|Q|[VIBLAG](?!-aN(?!e)))([^ ]*?)($CODA)",
+        _conjoined_small_clause,
+    ),
+]
+_HAND.update(_whole(pattern, label, make) for pattern, label, make in _LAST_WHOLE)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# Auxiliaries: the children split into the part with the auxiliary, a run of
+# adverbs, and the complement. The search follows the regex's backtracking:
+# the latest auxiliary first, the shortest first part, then the adverbs.
+
+
+def _tokens(node):
+    """Labels and words at and below `node` in line order, as `(text, kind, owner, i)`."""
+    yield node.label, "label", node, -1
+    for i, child in enumerate(node.children):
+        if isinstance(child, str):
+            yield child, "word", node, i
+        else:
+            if child.spacing is not None:
+                raise _Spaced
+            yield from _tokens(child)
+
+
+_DO = {"do", "Do", "does", "Does", "did", "Did"}
+
+
+def _do_or_modal(child) -> bool:
+    """`TO |MD | [Dd]o[\\]>]| [Dd]oes[\\]>]| [Dd]id[\\]>]` somewhere in `child`'s text."""
+    for text, kind, owner, i in _tokens(child):
+        if kind == "label":
+            if text.endswith(("TO", "MD")) and owner.children:
+                return True
+        else:
+            last = i == len(owner.children) - 1
+            if text.endswith(("TO", "MD")) and not last:
+                return True
+            if text in _DO and last:
+                return True
+    return False
+
+
+_HAVE = {"have", "Have", "having", "Having", "has", "Has", "had", "Had", "'ve"}
+_BE = {"be", "Be", "being", "Being", "been", "Been", "is", "Is", "was", "Was", "are", "Are"}
+_BE |= {"were", "Were", "'re"}
+
+
+def _ends_in(words: set[str], contracted: str, clitic: str):
+    """A child whose last item is one of `words`, or `CONTRACTED clitic>` (`VBD 'd`, `VBZ 's`)."""
+
+    def test(child) -> bool:
+        items = child.children
+        if not items or not isinstance(items[-1], str):
+            return False
+        if items[-1] in words:
+            return True
+        return child.label.endswith(contracted) and items == [clitic]
+
+    return test
+
+
+def _vbz_s(child) -> bool:
+    return child.label == "VBZ" and child.children == ["'s"]
+
+
+def _adverbs(child) -> bool:
+    return child.label.startswith(("RB", "ADVP"))
+
+
+def _aux_split(children, has_aux, complement, adverbs: str, last_only=False):
+    """`(j, ...)`: where the auxiliary part ends, or `None` when nothing matches."""
+    n = len(children)
+    for at in range(n - 1, -1, -1):
+        if not has_aux(children[at]):
+            continue
+        for j in range(at + 1, n):
+            if adverbs == "run":
+                run = 0
+                while j + run < n and _adverbs(children[j + run]):
+                    run += 1
+                for k in range(j + run, j - 1, -1):
+                    if k < n and complement(children[k]) and (not last_only or k == n - 1):
+                        return j
+            else:  # an optional `<RB.*` taking as many children as it can
+                if children[j].label.startswith("RB"):
+                    for k in range(n - 1, j, -1):
+                        if complement(children[k]):
+                            return j
+                if complement(children[j]):
+                    return j
+    return None
+
+
+def _prefix_words(node):
+    """For `[^\\]]* WORD`: the words before the first `]` in `node`'s text.
+
+    Yields `(word, closes, owner, index)`, where `closes` is whether a `]`
+    follows the word.
+    """
+    current = node
+    while True:
+        items = current.children
+        for i, item in enumerate(items):
+            if isinstance(item, str):
+                yield item, i == len(items) - 1, current, i
+            else:
+                break
+        else:
+            return
+        child = items[i]
+        if child.spacing is not None:
+            raise _Spaced
+        current = child
+
+
+_LP_PLAIN = (
+    "got made Been been led become taken learned attacked given won waffled had changed "
+    "settled tried managed worked"
+).split()
+
+
+def _lp_first(vp) -> bool:
+    """`VP[^\\]]* (?:$LP_FIRST)`."""
+    if not vp.label.startswith("VP"):
+        return False
+    path = [(word, closes, owner) for word, closes, owner, _ in _prefix_words(vp)]
+    for word, closes, _ in path:
+        if word.startswith(tuple(_LP_PLAIN)):
+            return True
+        if closes and word in ("put", "hurt"):
+            return True
+    if not path:
+        return False
+    word, closes, owner = path[-1]
+    if not closes or word not in ("grown", "done", "written"):
+        return False
+    parent = _parent_in(vp, owner)
+    if parent is None:
+        return False
+    at = parent.children.index(owner)
+    following = parent.children[at + 1] if at + 1 < len(parent.children) else None
+    if not isinstance(following, Marked):
+        return False
+    if word == "grown":
+        return following.label.startswith("PP")
+    inner = following.children[0] if following.children else None
+    return following.label == "NP" and isinstance(inner, Marked) and inner.label.startswith("NP")
+
+
+def _parent_in(root, target):
+    for child in root.children:
+        if child is target:
+            return root
+        if isinstance(child, Marked):
+            found = _parent_in(child, target)
+            if found is not None:
+                return found
+    return None
+
+
+def _first_head(node, heads, wanted) -> bool | None:
+    """`$NO_VP_HEAD`-style: in line order, the first node labeled with one of `heads` starts with `wanted`."""
+
+    def visit(n):
+        for child in n.children:
+            if isinstance(child, str):
+                continue
+            if child.spacing is not None:
+                raise _Spaced
+            if child.label.startswith(heads):
+                return child.label.startswith(wanted)
+            found = visit(child)
+            if found is not None:
+                return found
+        return None
+
+    return bool(visit(node))
+
+
+_VP_HEADS = ("VB", "JJ", "MD", "TO")
+
+
+def _be_complement(child) -> bool:
+    label = child.label
+    if label.startswith(("VP", "VBD", "VBN", "VBG", "ADJP", "JJ", "CD", "IN", "UCP")):
+        return True
+    if label.startswith(("PP", "ADVP")) and "-PRD" in label[2:]:
+        return True
+    if label.startswith("SBAR") and label.endswith("-PRD") and len(label) >= 8:
+        first = child.children[0] if child.children else None
+        if isinstance(first, Marked):
+            if first.label.startswith("WH"):
+                return False
+            if first.label == "IN" and first.children and _word(first.children[0]):
+                if first.children[0].startswith("that"):
+                    return False
+        return bool(child.children)
+    return False
+
+
+def _nominal(child) -> bool:
+    """`(?![^ ]*-SBJ|[^ ]*-ADV)$NOMINALS` on a child."""
+    label = child.label
+    if "-SBJ" in label or "-ADV" in label:
+        return False
+    if label.startswith("NP") and "-TMP" not in label[2:]:
+        return True
+    if label.startswith(("NS", "NN")):
+        return True
+    if label.startswith("S") and "-NOM" in label[1:]:
+        return True
+    if label.startswith("SBAR") and label.endswith("-PRD") and len(label) >= 8 and child.children:
+        first = child.children[0]
+        if isinstance(first, Marked):
+            if first.label.startswith("WH"):
+                return True
+            return (
+                first.label == "IN"
+                and bool(first.children)
+                and _word(first.children[0])
+                and first.children[0].startswith("that")
+            )
+    return False
+
+
+def _nominal_complement(child) -> bool:
+    label = child.label
+    return (
+        label.startswith(("NP", "NN"))
+        or (label.startswith("S") and "-NOM" in label[1:])
+        or (label.startswith("SBAR") and ("-NOM" in label[4:] or "-PRD" in label[4:]))
+    )
+
+
+def _auxiliary(has_aux, complement, adverbs, other, rest, head=_HEAD3, last_only=False):
+    def make(node, g):
+        children = node.children
+        j = _aux_split(children, has_aux, complement, adverbs, last_only)
+        if j is None:
+            return False
+        return _rewrite(node, head(g), [_angle(other(g), children[:j]), rest(g, children[j:])])
+
+    return _spaced_none(make)
+
+
+_HEAD4 = lambda g: "".join(g[:4])  # noqa: E731
+_AUX_A = r"(Q|[VIBLGR])(-a\{A-aN\})([^ ]*?)($CODA)"
+_DO_AUX = "\\^(Q|[VIBLAGR]-aN(?!-x))([ce]?)($CODA) (<.*(?:TO |MD | [Dd]o[\\]>]| [Dd]oes[\\]>]| [Dd]id[\\]>]).*?) ((?:<RB[^>]*> |<ADVP[^>]*> )*)(<VP.*>)\\^"
+_VP = lambda c: c.label.startswith("VP")  # noqa: E731
+_HAVE_TEST = _ends_in(_HAVE, "VBD", "'d")
+_BE_TEST = _ends_in(_BE, "VBZ", "'s")
+_HAVE_TEXT = r"(.*(?: [Hh]ave| [Hh]aving| [Hh]as| [Hh]ad| 've|VBD 'd)>.*?) ((?:<RB[^>]*> |<ADVP[^>]*> )*)(<VP.*>)\^"
+_BE_TEXT = r"(.*(?: [Bb]e| [Bb]eing| [Bb]een| [Ii]s| [Ww]as|VBZ 's| [Aa]re| [Ww]ere| 're)>.*?) "
+_AUXILIARIES = [
+    (
+        _DO_AUX,
+        _AUX,
+        _auxiliary(
+            _do_or_modal,
+            _VP,
+            "run",
+            lambda g: f"{g[0]}-b{{B-aN}}-lI-fNIL",
+            lambda g, c: _angle(f"B-aN{g[1]}-lA-fNIL", c),
+        ),
+    ),
+    (
+        r"\^(Q|[VIBLGR])(-a\{A-aN\})([^ ]*?)($CODA) (<.*(?:TO |MD | [Dd]o[\]>]| [Dd]oes[\]>]| [Dd]id[\]>]).*?) ((?:<RB[^>]*> |<ADVP[^>]*> )*)(<VP.*>)\^",
+        _AUX_A,
+        _auxiliary(
+            _do_or_modal,
+            _VP,
+            "run",
+            lambda g: f"{g[0]}-aX-b{{B-aX}}-lI-fNIL",
+            lambda g, c: _angle(f"B-a{{A-aN}}{g[2]}-lA-fNIL", c),
+            head=_HEAD4,
+        ),
+    ),
+    (
+        r"\^(Q|[VIBLAGR]-aN(?!-x))([ce]?)($CODA) " + _HAVE_TEXT,
+        _AUX,
+        _auxiliary(
+            _HAVE_TEST,
+            _VP,
+            "run",
+            lambda g: f"{g[0]}-b{{L-aN}}-lI-fNIL",
+            lambda g, c: _angle(f"L-aN{g[1]}-lA-fNIL", c),
+        ),
+    ),
+    (
+        r"\^(Q|[VIBLAG]-aN(?!-x))([ce]?)($CODA) (.*<VBZ *'s>.*?) (<RB.*)?(<VP[^\]]* (?:$LP_FIRST).*>)\^",
+        r"(Q|[VIBLAG]-aN(?!-x))([ce]?)($CODA)",
+        _auxiliary(
+            _vbz_s,
+            _lp_first,
+            "optional",
+            lambda g: f"{g[0]}-b{{L-aN}}-lI-fNIL",
+            lambda g, c: _angle(f"L-aN{g[1]}-lA-fNIL", c),
+        ),
+    ),
+    (
+        r"\^(Q|[VIBLGR])(-a\{A-aN\})([^ ]*?)($CODA) " + _HAVE_TEXT,
+        _AUX_A,
+        _auxiliary(
+            _HAVE_TEST,
+            _VP,
+            "run",
+            lambda g: f"{g[0]}-aX-b{{L-aX}}-lI-fNIL",
+            lambda g, c: _angle(f"L-a{{A-aN}}{g[2]}-lA-fNIL", c),
+            head=_HEAD4,
+        ),
+    ),
+    (
+        r"\^(Q|[VIBLGR])(-a\{A-aN\})([^ ]*?)($CODA) (.*<VBZ *'s>.*?) (<RB.*)?(<VP[^\]]* (?:$LP_FIRST).*>)\^",
+        _AUX_A,
+        _auxiliary(
+            _vbz_s,
+            _lp_first,
+            "optional",
+            lambda g: f"{g[0]}-aX-b{{L-aX}}-lI-fNIL",
+            lambda g, c: _angle(f"L-a{{A-aN}}{g[2]}-lA-fNIL", c),
+            head=_HEAD4,
+        ),
+    ),
+    (
+        r"\^(Q|[VIBLAGR]-aN(?!-x))([ce]?)($CODA) "
+        + _BE_TEXT
+        + r"((?:<RB[^>]*> |<ADVP[^>]*> )*)(<(?:VP|VB[DNG]|ADJP|JJ|CD|PP[^ ]*-PRD|IN|UCP|ADVP[^ ]*-PRD|SBAR[^ ]*-PRD (?!\[WH|\[IN that)).*>)\^",
+        _AUX,
+        _auxiliary(
+            _BE_TEST,
+            _be_complement,
+            "run",
+            lambda g: f"{g[0]}-b{{A-aN}}-lI-fNIL",
+            lambda g, c: _angle(f"A-aN{g[1]}-lA-fNIL", c),
+        ),
+    ),
+    (
+        r"\^(Q|[VIBLAGR]-aN(?!-x))([ce]?)($CODA) "
+        + _BE_TEXT
+        + r"((?:<RB[^>]*> |<ADVP[^>]*> )*)(<(?![^ ]*-SBJ|[^ ]*-ADV)$NOMINALS[^>]*>)\^",
+        _AUX,
+        _auxiliary(
+            _BE_TEST,
+            _nominal,
+            "run",
+            lambda g: f"{g[0]}-b{{A-aN}}-lI-fNIL",
+            lambda g, c: _angle(f"A-aN{g[1]}-lA-fNIL", c),
+            last_only=True,
+        ),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) "
+        + _BE_TEXT
+        + r"(<RB.*)?(<(?:VP|VB[DNG]|ADJP|JJ|CD|PP[^ ]*-PRD|IN|UCP|ADVP[^ ]*-PRD|SBAR[^ ]*-PRD (?!\[WH|\[IN that)).*>)\^",
+        _N,
+        _auxiliary(
+            _BE_TEST,
+            _be_complement,
+            "optional",
+            lambda g: f"{g[0]}{g[1]}-b{{A-aN}}-lI-fNIL",
+            lambda g, c: _angle("A-aN-lA-fNIL", c),
+        ),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) "
+        + _BE_TEXT
+        + r"(<RB.*)?(<(?:NP|NN|S[^ ]*-NOM|SBAR[^ ]*-NOM|SBAR[^ ]*-PRD).*>)\^",
+        _N,
+        _auxiliary(
+            _BE_TEST,
+            _nominal_complement,
+            "optional",
+            lambda g: f"{g[0]}{g[1]}-b{{A-aN}}-lI-fNIL",
+            lambda g, c: _angle("A-aN-lA-fNIL", [_angle("N-lI-fNIL", c)]),
+        ),
+    ),
+    (
+        r"\^(Q|[VIBLAGR]-aN(?!-x))([ce]?)($CODA) (<.*) <(ADJP|PRT|ADVP[^ ]*-PRD|PP[^ ]*-PRD|VP$NO_VP_HEAD \[VB[NG])([^>]*)>\^",
+        _AUX,
+        _spaced_none(
+            _last(
+                lambda s, o: (
+                    s.label.startswith(("ADJP", "PRT"))
+                    or (s.label.startswith(("ADVP", "PP")) and "-PRD" in s.label[2:])
+                    or (s.label.startswith("VP") and _first_head(s, _VP_HEADS, ("VBN", "VBG")))
+                ),
+                lambda g: f"{g[0]}-b{{A-aN}}-lI-fNIL",
+                lambda s, g: _angle(f"A-aN{g[1]}-lA-f{s.label}", s.children),
+            )
+        ),
+    ),
+]
+_HAND.update(_whole(pattern, label, make) for pattern, label, make in _AUXILIARIES)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# Coordination. Conjunctions: `CC...`, `ADVP [RB then`, `ADVP [RB not`, and
+# in some rules a one-character label over `;`.
+
+
+def _first_word_starts(node, words) -> bool:
+    return bool(node.children) and _word(node.children[0]) and node.children[0].startswith(words)
+
+
+def _conjunction(semicolon: bool):
+    def test(child) -> bool:
+        label = child.label
+        if label.startswith("CC"):
+            return True
+        if label == "ADVP" and child.children:
+            first = child.children[0]
+            if _node(first, "RB") and _first_word_starts(first, ("then", "not")):
+                return True
+        return semicolon and len(label) == 1 and _first_word_starts(child, ";")
+
+    return test
+
+
+def _punctuation_first(word: str, conj, head, mark_rest):
+    """A first child holding just `word`, a conjunction later among the rest."""
+
+    def make(node, g):
+        children = node.children
+        if len(children) < 2 or _only_word(children[0]) != word:
+            return False
+        if not any(conj(c) for c in children[1:]):
+            return False
+        first = children[0]
+        return _rewrite(
+            node,
+            head(g),
+            [
+                _angle(f"{first.label}-lM-f{first.label}", first.children),
+                _angle(mark_rest(g), children[1:]),
+            ],
+        )
+
+    return make
+
+
+def _conjunction_first(conj, head, rest):
+    def make(node, g):
+        children = node.children
+        if len(children) < 2 or not conj(children[0]):
+            return False
+        return _rewrite(
+            node,
+            head(g),
+            [
+                _angle(f"X-cX-dX-lI-f{children[0].label}", children[0].children),
+                _angle(rest(g), children[1:]),
+            ],
+        )
+
+    return make
+
+
+def _split_at(test, left, right, lazy=True):
+    """Split before the first (or last) child `test` accepts that has a child before and after."""
+
+    def make(node, g):
+        children = node.children
+        positions = range(1, len(children) - 1)
+        for i in positions if lazy else reversed(positions):
+            if test(children[i]):
+                return _rewrite(
+                    node,
+                    node.label,
+                    [_angle(left(g), children[:i]), _angle(right(g), children[i:])],
+                )
+        return False
+
+    return make
+
+
+def _word_child(word: str):
+    return lambda c: _only_word(c) == word
+
+
+def _parallel(node, g):
+    children = node.children
+    if len(children) != 3:
+        return False
+    a, punct, b = children
+    if _only_word(punct) not in (";", "--"):
+        return False
+    stem = a.label.split("-", 1)[0] if "-" in a.label else a.label
+    prefix = ""
+    for size in range(len(stem), -1, -1):
+        if b.label.startswith(stem[:size]):
+            prefix = stem[:size]
+            break
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"{g[0]}{g[1]}-lC-f{a.label}", a.children),
+            _angle(
+                f"{g[0]}-pPs-c{g[0]}-lI-fNIL",
+                [
+                    _angle(f"{punct.label}-lI-f{punct.label}", punct.children),
+                    _angle(f"{g[0]}{g[1]}-lC-f{prefix}{b.label[len(prefix) :]}", b.children),
+                ],
+            ),
+        ],
+    )
+
+
+_CONJ = _conjunction(False)
+_CONJ_SEMI = _conjunction(True)
+_COORDINATION = [
+    (
+        r"\^(S(?!-[cp]))([^ ]*?)($CODA) <([^- ]*)([^>]*)> <([^ ]*) (;|--)> <\4([^>]*)>\^",
+        r"(S(?!-[cp]))([^ ]*?)($CODA)",
+        _parallel,
+    ),
+    (
+        r"\^([^ ]*)-pPs-c(\{?\1}?)([^ ]*?)($CONJCODA) <([^ ]*) (;)> (.*<(?:CC|ADVP \[RB then|ADVP \[RB not|. ;).*)\^",
+        r"([^ ]*)-pPs-c(\{?\1}?)([^ ]*?)($CONJCODA)",
+        _punctuation_first(
+            ";",
+            _CONJ_SEMI,
+            lambda g: f"{g[0]}-pPs-c{g[1]}{g[2]}{g[3]}",
+            lambda g: f"{g[0]}-c{g[1]}-pPs{g[2]}-lI-fNIL",
+        ),
+    ),
+    (
+        r"\^([^ ]*)-pPc-c(\{.*}|[^- ]*)([^ ]*?)($CONJCODA) <([^ ]*) (,)> (.*<(?:CC|ADVP \[RB then|ADVP \[RB not).*)\^",
+        r"([^ ]*)-pPc-c(\{.*}|[^- ]*)([^ ]*?)($CONJCODA)",
+        _punctuation_first(
+            ",",
+            _CONJ,
+            lambda g: f"{g[0]}-pPc-c{g[1]}{g[2]}{g[3]}",
+            lambda g: f"{g[0]}-c{g[1]}-pPc{g[2]}-lI-fNIL",
+        ),
+    ),
+    (
+        r"\^([^ ]*)(-c[^ ]*-pP[cs])($VARCONJCODA)(-[fl][^ ]*) <((?:CC|ADVP \[RB then|ADVP \[RB not)[^>]*)> (<.*)\^",
+        r"([^ ]*)(-c[^ ]*-pP[cs])($VARCONJCODA)(-[fl][^ ]*)",
+        _conjunction_first(_CONJ, _HEAD4, lambda g: f"{g[0]}{g[2]}-lC-fNIL"),
+    ),
+    (
+        r"\^([^X][^ ]*)((-pP[cs])?-c\{?\1}?)([^ ]*?)($CONJCODA) <((?:CC|ADVP \[RB then|ADVP \[RB not|. ;)[^>]*)> (<.*)\^",
+        r"([^X][^ ]*)((-pP[cs])?-c\{?\1}?)([^ ]*?)($CONJCODA)",
+        _conjunction_first(
+            _CONJ_SEMI, lambda g: f"{g[0]}{g[1]}{g[3]}{g[4]}", lambda g: f"{g[0]}{g[3]}-lC-fNIL"
+        ),
+    ),
+    (
+        r"\^([^ ]*?)(-c\{?\1}?)(-pPs)($CONJCODA) (<.*?) (<[^ ]* ;> <.*)\^",
+        r"([^ ]*?)(-c\{?\1}?)(-pPs)($CONJCODA)",
+        _split_at(
+            _word_child(";"), lambda g: f"{g[0]}-lC-fNIL", lambda g: f"{g[0]}{g[2]}{g[1]}-lI-fNIL"
+        ),
+    ),
+    (
+        r"\^([^ ]*?)(-c\{?\1}?)(-pPc)($CONJCODA) (<.*?) (<[^ ]* ,> <.*)\^",
+        r"([^ ]*?)(-c\{?\1}?)(-pPc)($CONJCODA)",
+        _split_at(
+            _word_child(","), lambda g: f"{g[0]}-lC-fNIL", lambda g: f"{g[0]}{g[2]}{g[1]}-lI-fNIL"
+        ),
+    ),
+    (
+        r"\^([^ ]*?)(-c\{?\1}?)(-pP[sc])($VARCONJCODA)(-[fl][^ ]*) (<.*?) (<(?:CC|ADVP \[RB then|ADVP \[RB not|. ;)[^>]*> <.*)\^",
+        r"([^ ]*?)(-c\{?\1}?)(-pP[sc])($VARCONJCODA)(-[fl][^ ]*)",
+        _split_at(
+            _CONJ_SEMI,
+            lambda g: f"{g[0]}{g[3]}-lC-fNIL",
+            lambda g: f"{g[0]}{g[2]}{g[1]}{g[3]}-lI-fNIL",
+        ),
+    ),
+    (
+        r"\^([^ ]*?)(-c\{?\1}?)(-pP[sc])([^ ]*?)($CODA) (<.*?) (<(?:CC|ADVP \[RB then|ADVP \[RB not)[^>]*> <.*)\^",
+        r"([^ ]*?)(-c\{?\1}?)(-pP[sc])([^ ]*?)($CODA)",
+        _split_at(_CONJ, lambda g: f"{g[0]}-lC-fNIL", lambda g: f"{g[0]}{g[2]}{g[1]}-lI-fNIL"),
+    ),
+    (
+        r"\^([^ ]*?)(-pP[sc]-c\1)([^ ]*?)($CODA) (<.*?) (<(?:CC|ADVP \[RB then|ADVP \[RB not)[^>]*> <.*)\^",
+        r"([^ ]*?)(-pP[sc]-c\1)([^ ]*?)($CODA)",
+        _split_at(
+            _CONJ, lambda g: f"{g[0]}{g[2]}-lC-fNIL", lambda g: f"{g[0]}{g[1]}{g[2]}-lI-fNIL"
+        ),
+    ),
+    (
+        r"\^([^ ]*?)(-c\1)([^ ]*?)($CODA) (<.*?) (<(?:CC|ADVP \[RB then|ADVP \[RB not)[^>]*> <.*)\^",
+        r"([^ ]*?)(-c\1)([^ ]*?)($CODA)",
+        _split_at(
+            _CONJ, lambda g: f"{g[0]}{g[2]}-lC-fNIL", lambda g: f"{g[0]}{g[1]}{g[2]}-lI-fNIL"
+        ),
+    ),
+]
+_HAND.update(_whole(pattern, label, make) for pattern, label, make in _COORDINATION)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# Nominal premodifiers: a first child before nominal material.
+
+
+def _nominal_ahead(rest) -> bool:
+    """`.*<(?:DT|NN|NX|NP|VB|VP|JJ|ADJP|CD|\\$|QP \\[\\$)`: such a child among `rest`."""
+    for child in rest:
+        if child.label.startswith(("DT", "NN", "NX", "NP", "VB", "VP", "JJ", "ADJP", "CD", "$")):
+            return True
+        if child.label == "QP" and child.children:
+            first = child.children[0]
+            if isinstance(first, Marked) and first.label.startswith("$"):
+                return True
+    return False
+
+
+def _premodifier(test, modifier, rest_label, head):
+    def make(node, g):
+        children = node.children
+        if len(children) < 2 or not test(children[0]) or not _nominal_ahead(children[1:]):
+            return False
+        return _rewrite(
+            node, head(g), [modifier(children[0], g), _angle(rest_label(g), children[1:])]
+        )
+
+    return make
+
+
+_PREMOD = r"N(-aD)?([^ ]*?)(-[ir][^- \}]*)?([^ \}]*?)($CODA)"
+_PREMOD_TAGS = r"N(-aD)?([^ ]*?)((?:-[fghjlrp0-9][^ \{\}]*|-[fghjlrp]\{[^ \{\}]*\})*)"
+_PREMOD_TAGS_0 = r"N(-aD)?([^ ]*?)((?:-[fghjlrp0-9][^ \{\}]*|-[fghjlrp0-9]\{[^ \{\}]*\})*)"
+_AHEAD = r"(.*<(?:DT|NN|NX|NP|VB|VP|JJ|ADJP|CD|\$|QP \[\$).*)\^"
+_AHEAD_NX = r"(.*<(?:DT|NP|NX|NN|VB|VP|JJ|ADJP|CD|\$|QP \[\$).*)\^"
+_PREMODIFIERS = [
+    (
+        r"\^N(-aD)?([^ ]*?)(-[ir][^- \}]*)?([^ \}]*?)($CODA) <(WHADJP|WRB)([^>]*)> " + _AHEAD_NX,
+        _PREMOD,
+        _premodifier(
+            lambda c: c.label.startswith(("WHADJP", "WRB")),
+            lambda c, g: _angle(f"A-aN-x{g[2]}-lM-f{c.label}", c.children),
+            lambda g: f"N-aD{g[1]}{g[3]}-lI-fNIL",
+            lambda g: "N" + "".join(g[:5]),
+        ),
+    ),
+    (
+        r"\^N(-aD)?([^ ]*?)(-[ir][^- \}]*)?([^ \}]*?)($CODA) <(NN[^>]*)> " + _AHEAD,
+        _PREMOD,
+        _premodifier(
+            lambda c: c.label.startswith("NN"),
+            lambda c, g: _angle("A-aN-x-lM-fNIL", [_angle(f"N-aD-lI-f{c.label}", c.children)]),
+            lambda g: f"N-aD{g[1]}{g[2]}{g[3]}-lI-fNIL",
+            lambda g: "N" + "".join(g[:5]),
+        ),
+    ),
+    (
+        r"\^(N-aD)([^ ]*?)(-[fghjlrp][^ \}]*?)N-aD <(NN)([^>]*)> " + _AHEAD,
+        r"(N-aD)([^ ]*?)(-[fghjlrp][^ \}]*?)N-aD",
+        _premodifier(
+            lambda c: c.label.startswith("NN"),
+            lambda c, g: _angle(f"A-aN-x-lM-fNP{c.label[2:]}", c.children),
+            lambda g: f"{g[0]}{g[1]}-lI-fNIL",
+            lambda g: f"{g[0]}{g[1]}{g[2]}N",
+        ),
+    ),
+    (
+        r"\^(N)([^ ]*?)(-[fghjlrp][^ \}]*?)N-aD <(NN)([^>]*)> " + _AHEAD,
+        r"(N)([^ ]*?)(-[fghjlrp][^ \}]*?)N-aD",
+        _premodifier(
+            lambda c: c.label.startswith("NN"),
+            lambda c, g: _angle(f"A-aN-x-lM-fNP{c.label[2:]}", c.children),
+            lambda g: f"{g[0]}-aD{g[1]}-lI-fNIL",
+            lambda g: f"{g[0]}{g[1]}{g[2]}N",
+        ),
+    ),
+    (
+        r"\^N(-aD)?([^ ]*?)((?:-[fghjlrp0-9][^ \{\}]*|-[fghjlrp]\{[^ \{\}]*\})*) <(NN)([^>]*)> "
+        + _AHEAD,
+        _PREMOD_TAGS,
+        _premodifier(
+            lambda c: c.label.startswith("NN"),
+            lambda c, g: _angle(f"A-aN-x-lM-fNP{c.label[2:]}", c.children),
+            lambda g: f"N-aD{g[1]}-lI-fNIL",
+            lambda g: "N" + "".join(g[:3]),
+        ),
+    ),
+    (
+        r"\^N(-aD)?([^ ]*?)((?:-[fghjlrp0-9][^ \{\}]*|-[fghjlrp0-9]\{[^ \{\}]*\})*) <(CD|QP|JJ|ADJP|WHADJP|IN|PP|RB|TO|ADVP|VB|UCP|[^ ]*-ADV|[^ ]*-LOC|[^ ]*-TMP|SBAR[^ ]* \[IN (?!that))([^>]*)> "
+        + _AHEAD,
+        _PREMOD_TAGS_0,
+        _premodifier(
+            lambda c: (
+                c.label.startswith(
+                    (
+                        "CD",
+                        "QP",
+                        "JJ",
+                        "ADJP",
+                        "WHADJP",
+                        "IN",
+                        "PP",
+                        "RB",
+                        "TO",
+                        "ADVP",
+                        "VB",
+                        "UCP",
+                    )
+                )
+                or any(t in c.label for t in ("-ADV", "-LOC", "-TMP"))
+                or _sbar_in(c)
+            ),
+            lambda c, g: _angle(f"A-aN-x-lM-f{c.label}", c.children),
+            lambda g: f"N-aD{g[1]}-lI-fNIL",
+            lambda g: "N" + "".join(g[:3]),
+        ),
+    ),
+    (
+        r"\^N(-aD)?([^ ]*?)($CODA) <(NAC)([^>]*)> " + _AHEAD,
+        r"N(-aD)?([^ ]*?)($CODA)",
+        _premodifier(
+            lambda c: c.label.startswith("NAC"),
+            lambda c, g: _angle("A-aN-x-lM-fNIL", [_angle(f"N-lI-f{c.label}", c.children)]),
+            lambda g: f"N-aD{g[1]}-lI-fNIL",
+            lambda g: "N" + "".join(g[:3]),
+        ),
+    ),
+]
+
+
+# Currency amounts: `$` or `#` with a number and a `*U*` trace.
+
+
+def _currency(child) -> bool:
+    word = _only_word(child)
+    return word is not None and word.startswith(("$", "#"))
+
+
+def _unit_trace(child) -> bool:
+    return child.label == "-NONE-" and child.children == ["*U*"]
+
+
+def _split_qp(node, g):
+    children = node.children
+    if len(children) == 2 and _unit_trace(children[1]):
+        children = children[:1]
+    if len(children) != 1 or children[0].label != "QP":
+        return False
+    qp = children[0].children
+    for i in range(len(qp) - 2, -1, -1):
+        item = qp[i]
+        if not _node(item) or len(item.children) != 1 or not _word(item.children[0]):
+            continue
+        if "$" in item.children[0] or "#" in item.children[0]:
+            node.children = [*qp[: i + 1], Marked("[", "QP", list(qp[i + 1 :]), "]", None)]
+            _send_back(node)
+            return True
+    return False
+
+
+def _unit_after_amount(node, g):
+    children = node.children
+    if len(children) < 3 or not _currency(children[0]):
+        return False
+    for i in range(len(children) - 2, 0, -1):
+        if _unit_trace(children[i]):
+            return _rewrite(
+                node,
+                f"{g[0]}{g[1]}{g[2]}",
+                [_angle("A-aN-x-lM-fNIL", children[:i]), _angle("N-aD-lI-fNIL", children[i + 1 :])],
+            )
+    return False
+
+
+def _amount_first(node, g):
+    children = node.children
+    if len(children) < 2 or not _currency(children[0]):
+        return False
+    rest = children[1:]
+    if len(rest) >= 2 and _unit_trace(rest[-1]):
+        rest = rest[:-1]
+    first = children[0]
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [_angle(f"$-lI-f{first.label}", first.children), _angle("A-aN-x-lM-fNIL", rest)],
+    )
+
+
+_CURRENCY = [
+    (
+        r"\^(N|A-aN-x)([^ ]*?)($CODA) <QP ([^>]*)\[([^ ]* [^ ]*[\$\#][^ ]*)\] ([^>]*)>(?: <-NONE- \*U\*>)?\^",
+        r"(N|A-aN-x)([^ ]*?)($CODA)",
+        _split_qp,
+    ),
+    (
+        r"\^(N|A-aN-x)([^ ]*?)($CODA) (<[^ ]* [\$\#][^ ]*>.*) <-NONE- \*U\*> (<.*)\^",
+        r"(N|A-aN-x)([^ ]*?)($CODA)",
+        _unit_after_amount,
+    ),
+    (
+        r"\^(N|A-aN-x)([^ ]*?)($CODA) <([^ ]* [\$\#][^ ]*)> (.*?)( <-NONE- \*U\*>)?\^",
+        r"(N|A-aN-x)([^ ]*?)($CODA)",
+        _amount_first,
+    ),
+]
+_HAND.update(_whole(pattern, label, make) for pattern, label, make in _PREMODIFIERS + _CURRENCY)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# The rest of section B outside the lookahead rules.
+
+
+def _cleft_subject(node, g):
+    for i in range(len(node.children) - 1, -1, -1):
+        child = node.children[i]
+        if child.label.startswith("NP-SBJ"):
+            child.label = "NP-CLF" + child.label[6:]
+            _send_back(node)
+            return True
+    return False
+
+
+def _internalize(node, g):
+    """`*T*-n` or `*ICH*-n` for an index `-n` of the label after a `-f` becomes `*INTERNAL*-n`.
+
+    Tried as the regex backtracks: the last `-f` first, then its last index,
+    then the last trace.
+    """
+    label = node.label
+    traces = []
+
+    def visit(n):
+        for child in n.children:
+            if isinstance(child, str):
+                continue
+            if child.spacing is not None:
+                raise _Spaced
+            if child.label.endswith("-NONE-") and child.children and _word(child.children[0]):
+                traces.append(child)
+            visit(child)
+
+    visit(node)
+    starts = [m.start() for m in re.finditer("-f", label)]
+    for f in reversed(starts):
+        for _, index in _indices(label, f + 2, True):
+            for child in reversed(traces):
+                word = child.children[0]
+                for kind in ("*T*", "*ICH*"):
+                    rest = word[len(kind) :]
+                    if (
+                        word.startswith(kind)
+                        and rest.startswith(index)
+                        and not rest[len(index) : len(index) + 1].isdigit()
+                    ):
+                        child.children[0] = "*INTERNAL*" + rest
+                        _send_back(node)
+                        return True
+    return False
+
+
+def _bare_complement(node, g):
+    children = node.children
+    if len(children) != 1:
+        return False
+    item = children[0]
+    if isinstance(item, Marked) and (item.children or item.open != "<"):
+        return False
+    return _rewrite(node, f"{g[0]}{g[1]}-bN{g[2]}", [_angle(f"V-aN-b{g[1]}-lI-fNIL", [item])])
+
+
+def _sbar_adjective(node, g):
+    children = node.children
+    if (
+        not children
+        or not isinstance(children[0], Marked)
+        or not children[0].label.startswith("WH")
+    ):
+        return False
+    return _rewrite(node, "".join(g[:4]), [_angle(f"N{g[1]}-lI-fNIL", children)])
+
+
+def _wrap_all(label):
+    def make(node, g):
+        if not node.children:
+            return False
+        return _rewrite(node, "".join(g), [_angle(label(g), node.children)])
+
+    return make
+
+
+def _verbal_participle(node, g):
+    if not node.children or any(isinstance(c, Marked) for c in node.children):
+        return False
+    return _rewrite(node, "".join(g), [_angle(f"L-aN-bN-x{g[1]}-lI", node.children)])
+
+
+def _no_pipe(node) -> bool:
+    try:
+        return all("|" not in text for text, *_ in _tokens(node))
+    except _Spaced:
+        return False
+
+
+def _wh_degree(node, g):
+    children = node.children
+    if len(children) < 2 or not children[0].label.startswith("WRB"):
+        return False
+    rest = children[1:]
+    if rest[0].label.startswith("CC"):
+        return False
+    for child in rest:
+        if (
+            child.label.startswith(("JJ", "ADJP", "VB", "VP", "RB", "WRB", "IN", "TO"))
+            or "-PRD" in child.label
+        ):
+            break
+        if not _no_pipe(child):
+            return False
+    else:
+        return False
+    first = children[0]
+    return _rewrite(
+        node,
+        "".join(g[:4]),
+        [
+            _angle(f"R-aN-x{g[2]}-lM-f{first.label}", first.children),
+            _angle(f"{g[0]}{g[1]}-lI-fNIL", rest),
+        ],
+    )
+
+
+def _imperative(drop_subject: bool):
+    def make(node, g):
+        children = node.children
+        if drop_subject:
+            if len(children) < 2:
+                return False
+            subject = children[0]
+            if not subject.label.startswith("NP") or len(subject.children) != 1:
+                return False
+            if not _node(subject.children[0], "-NONE-") or _only_word(subject.children[0]) != "*":
+                return False
+            rest = children[1:]
+        else:
+            rest = children
+        if not rest or not rest[0].label.startswith("VP"):
+            return False
+        if not _first_head(rest[0], _VP_HEADS, "VB"):
+            return False
+        return _rewrite(node, "".join(g), [_angle(f"B-aN{g[1]}-lI-fNIL", rest)])
+
+    return _spaced_none(make)
+
+
+_QUESTION_AUX = ("does", "Does", "do", "Do", "did", "Did", "is", "Is", "are", "Are", "was", "Was")
+_QUESTION_AUX += ("were", "Were", "has", "Has", "have", "Have", "had", "Had")
+
+
+class _Close(Exception):
+    """The first `]` of a text."""
+
+
+def _before_close(children):
+    """`(at, text, kind, owner)` for the labels and words of `children` before the first `]`."""
+
+    def walk(at, node):
+        for item in node.children:
+            if isinstance(item, str):
+                yield at, item, "word", node
+            else:
+                if item.spacing is not None:
+                    raise _Spaced
+                yield at, item.label, "label", item
+                yield from walk(at, item)
+                raise _Close
+
+    try:
+        for at, child in enumerate(children):
+            yield at, child.label, "label", child
+            yield from walk(at, child)
+    except _Close:
+        return
+
+
+def _question(node, g):
+    r"""`<[^\]]*(?:MD|VB[A-Z]? (?:[Dd]oes|...)).*<NP`: an auxiliary before the first `]`, then an `NP` child."""
+    children = node.children
+    found = None
+    for at, text, kind, owner in _before_close(children):
+        if "MD" in text:
+            found = at
+        elif kind == "label" and re.search(r"VB[A-Z]?$", text) and owner.children:
+            first = owner.children[0]
+            if isinstance(first, str) and first.startswith(_QUESTION_AUX):
+                found = at
+        if found is not None:
+            break
+    if found is None:
+        return False
+    if not any(c.label.startswith("NP") for c in children[found + 1 :]):
+        return False
+    return _rewrite(node, "".join(g), [_angle(f"Q{g[1]}-lI-fNIL", children)])
+
+
+def _star_word(trace) -> bool:
+    r"""`\[-NONE- \*(?:-[0-9]*)?[\*\]]`: a trace starting `*` or `*-n`, then `*` or its end."""
+    if not trace.children or not _word(trace.children[0]):
+        return False
+    word = trace.children[0]
+    found = re.match(r"\*(?:-[0-9]*)?", word)
+    if found is None:
+        return False
+    for stop in range(found.end(), 0, -1):
+        prefix = word[:stop]
+        if not re.fullmatch(r"\*(?:-[0-9]*)?", prefix):
+            continue
+        if word[stop : stop + 1] == "*":
+            return True
+        if stop == len(word) and len(trace.children) == 1:
+            return True
+    return False
+
+
+def _star_trace(node) -> bool:
+    """`[NP... [-NONE- *...` as the first child of `node`."""
+    if (
+        not node.children
+        or not _node(node.children[0])
+        or not node.children[0].label.startswith("NP")
+    ):
+        return False
+    np = node.children[0]
+    return bool(np.children) and _node(np.children[0], "-NONE-") and _star_word(np.children[0])
+
+
+def _vbn(child) -> bool:
+    return child.label == "VBN" and bool(child.children)
+
+
+def _passive_pp(node, g):
+    children = node.children
+    if len(children) < 3 or not _vbn(children[0]):
+        return False
+    pp, clause = children[1], children[2]
+    if not pp.label.startswith("PP") or not clause.label.startswith("S") or "-PRP" in clause.label:
+        return False
+    if not _star_trace(clause):
+        return False
+    return _rewrite(node, "".join(g), [_angle(f"L-aN{g[1]}-vN{g[2]}", children)])
+
+
+def _contains_star(node) -> bool:
+    for child in node.children:
+        if isinstance(child, Marked):
+            if child.spacing is not None:
+                raise _Spaced
+            if child.label == "-NONE-" and _star_word(child):
+                return True
+            if _contains_star(child):
+                return True
+    return False
+
+
+def _passive_flat(node, g):
+    children = node.children
+    if len(children) < 2 or not _vbn(children[0]):
+        return False
+    for child in children[1:]:
+        if _contains_star(child):
+            return _rewrite(node, "".join(g), [_angle(f"L-aN{g[1]}-vN{g[2]}", children)])
+        if any(isinstance(c, Marked) for c in child.children):
+            return False
+    return False
+
+
+# Last `SBAR` children with an empty `WH` operator and a gap.
+
+
+def _wh_operator(child, word=None, exact=None):
+    """`[WH... [-NONE- w]]`: a `WH` node over just a trace; returns its label or `None`."""
+    if not _node(child) or not child.label.startswith(exact or "WH") or len(child.children) != 1:
+        return None
+    trace = child.children[0]
+    if not _node(trace, "-NONE-"):
+        return None
+    found = _only_word(trace)
+    if found is None or (word is not None and found != word):
+        return None
+    return child.label
+
+
+def _np_trace(child, index) -> bool:
+    """`[NP... [-NONE- *T*-n]]`."""
+    return (
+        _node(child)
+        and child.label.startswith("NP")
+        and len(child.children) == 1
+        and _node(child.children[0], "-NONE-")
+        and _only_word(child.children[0]) == f"*T*{index}"
+    )
+
+
+def _final_index(label: str, start: int) -> str | None:
+    """`[^ ]*(-[0-9]+)` running to the end of the label."""
+    found = re.search(r"-[0-9]+$", label[start:])
+    return found[0] if found else None
+
+
+def _in_order(nodes, first, then) -> bool:
+    """Whether a node `first` accepts comes before a node `then` accepts, in line order."""
+    seen = False
+    stack = list(reversed(nodes))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            continue
+        if node.spacing is not None:
+            raise _Spaced
+        if seen and then(node):
+            return True
+        if not seen and first(node):
+            seen = True
+            continue
+        stack.extend(reversed(node.children))
+    return False
+
+
+def _descendants(nodes):
+    stack = list(reversed(nodes))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            continue
+        if node.spacing is not None:
+            raise _Spaced
+        yield node
+        stack.extend(reversed(node.children))
+
+
+def _to_first(child) -> bool:
+    return (
+        _node(child)
+        and child.label.startswith("VP")
+        and bool(child.children)
+        and _node(child.children[0], "TO")
+        and _only_word(child.children[0]) == "to"
+    )
+
+
+def _trace_node(child, word) -> bool:
+    return _node(child, "-NONE-") and _only_word(child) == word
+
+
+def _np_index_trace(child):
+    """`[NP... [-NONE- *T*-n]]`: the `-n`, or `None`."""
+    if not _node(child) or not child.label.startswith("NP") or len(child.children) != 1:
+        return None
+    word = _only_word(child.children[0]) if _node(child.children[0], "-NONE-") else None
+    if word is None or not re.fullmatch(r"\*T\*-[0-9]+", word):
+        return None
+    return word[3:]
+
+
+def _clause_pair(split):
+    """An `SBAR` of two `[...]` children, the second an `S`; returns them or `None`."""
+    if not split.label.startswith("SBAR") or len(split.children) != 2:
+        return None
+    wh, clause = split.children
+    if not _node(wh) or not _node(clause) or not clause.label.startswith("S"):
+        return None
+    return wh, clause
+
+
+def _sbar_last(test, other, child):
+    """A last `SBAR` child; `test(split)` returns `(index, children)` or `False`/`None`."""
+
+    def make(node, g):
+        children = node.children
+        if len(children) < 2:
+            return False
+        try:
+            found = test(children[-1])
+        except _Spaced:
+            return None
+        if not found:
+            return found
+        index, kept = found
+        return _rewrite(
+            node,
+            f"{g[0]}{g[1]}{g[2]}",
+            [_angle(other(g), children[:-1]), _angle(child(index, children[-1].label), kept)],
+        )
+
+    return make
+
+
+def _gap_to(split):
+    pair = _clause_pair(split)
+    if pair is None:
+        return False
+    wh, clause = pair
+    if _wh_operator(wh) is None or len(clause.children) < 2:
+        return False
+    index = _np_index_trace(clause.children[0])
+    if index is None or index not in wh.label[2:] or not _to_first(clause.children[1]):
+        return False
+    return index, clause.children[1:]
+
+
+def _for_gap(split):
+    if not split.label.startswith("SBAR") or len(split.children) < 3:
+        return False
+    wh, rest = split.children[0], split.children[1:]
+    if not re.fullmatch(r"WHNP-[0-9]+", wh.label) or _wh_operator(wh, "0") is None:
+        return False
+    if not _node(rest[0], "IN") or _only_word(rest[0]) != "for":
+        return False
+    index = wh.label[4:]
+    for node in _descendants(rest[1:]):
+        if node is rest[1]:
+            continue
+        if _np_index_trace(node) == index:
+            return index, rest
+    return False
+
+
+def _subject_gap(split):
+    pair = _clause_pair(split)
+    if pair is None:
+        return None
+    wh, clause = pair
+    if len(clause.children) < 2 or not _empty_subject_star(clause.children[0]):
+        return None
+    return wh, clause
+
+
+def _to_object_gap(split):
+    found = _subject_gap(split)
+    if not found:
+        return False
+    wh, clause = found
+    if not re.fullmatch(r"WHNP-[0-9]+", wh.label) or _wh_operator(wh, "0") is None:
+        return False
+    index = wh.label[4:]
+    if not _to_first(clause.children[1]):
+        return False
+    to = clause.children[1].children[0]
+    if _in_order(clause.children[1:], lambda n: n is to, lambda n: _np_index_trace(n) == index):
+        return index, clause.children[1:]
+    return False
+
+
+def _object_gap(split):
+    found = _subject_gap(split)
+    if not found:
+        return False
+    wh, clause = found
+    if not re.fullmatch(r"WHNP-[0-9]+", wh.label) or _wh_operator(wh, "0") is None:
+        return False
+    index = wh.label[4:]
+    if _np_index_trace(clause.children[1]) != index:
+        return False
+    return index, clause.children[1:]
+
+
+def _relative_gap(prefix):
+    def test(split):
+        found = _subject_gap(split)
+        if not found:
+            return False
+        wh, clause = found
+        if _wh_operator(wh, "0", prefix) is None:
+            return False
+        index = _final_index(wh.label, len(prefix))
+        if index is None:
+            return False
+        if any(_trace_node(n, f"*T*{index}") for n in _descendants(clause.children[1:])):
+            return index, clause.children[1:]
+        return False
+
+    return test
+
+
+def _ich_adverb_gap(node, g):
+    """Rule 11: an extraposed `SBAR` relative with an adverb gap `[ADVP [-NONE- *T*-m]]`."""
+    children = node.children
+    if len(children) < 2:
+        return False
+    split, others = children[-1], children[:-1]
+    try:
+        indices = _trace_indices(others, "*ICH*")
+        found = _subject_gap(split)
+        if not found:
+            return False
+        wh, clause = found
+        if _wh_operator(wh, "0") is None:
+            return False
+        m = _final_index(wh.label, 2)
+        if m is None:
+            return False
+        rest = clause.children[1:]
+
+        def adverb(n):
+            return (
+                _node(n, "ADVP") and len(n.children) == 1 and _trace_node(n.children[0], f"*T*{m}")
+            )
+
+        candidates = [n for n in _descendants(rest) if adverb(n) and n is not rest[0]]
+    except _Spaced:
+        return None
+    if not candidates:
+        return False
+    for index in indices:
+        if split.label.endswith(index) and len(split.label) >= 4 + len(index):
+            break
+    else:
+        return False
+    target = candidates[-1]
+    parent = _parent_in(clause, target)
+    kept = [c for c in rest if c is not target]
+    if parent is not clause:
+        parent.children = [c for c in parent.children if c is not target]
+        kept = rest
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"{g[0]}{g[1]}-h{{I-aN}}{index}-lI-fNIL", others),
+            _angle(f"I-aN-lN-f{split.label}", kept),
+        ],
+    )
+
+
+_SBAR_REST = lambda g: f"{g[0]}{g[1]}-lI-fNIL"  # noqa: E731
+_MISC = [
+    (
+        r"\^([SQCFV](?=[^ ]*-fS[^ ]*-CLF)[^ ]*)($CODA) (.*)<NP-SBJ([^>]*)>(.*)\^",
+        r"([SQCFV](?=[^ ]*-fS[^ ]*-CLF)[^ ]*)($CODA)",
+        _cleft_subject,
+        False,
+    ),
+    (
+        r"\^([^ ]*)(-f[^ ]*)(-[0-9]+)((?![0-9]).*-NONE- \*)(?:T|ICH)(\*\3(?![0-9]).*)\^",
+        None,
+        _spaced_none(_internalize),
+        False,
+    ),
+    (
+        r"\^([QV]-[ab])(\{.-aN\})-bN([^ ]*)($CODA) ([^ ]*)\^",
+        r"([QV]-[ab])(\{.-aN\})-bN([^ ]*)($CODA)",
+        _bare_complement,
+        True,
+    ),
+    (
+        r"\^(A-aN(?!-x))([^ ]*?)(-g[^ ]*)?(-fSBAR[^ ]*(?= <WH)) (<.*)\^",
+        r"(A-aN(?!-x))([^ ]*?)(-g[^ ]*)?(-fSBAR[^ ]*)",
+        _sbar_adjective,
+        False,
+    ),
+    (
+        r"\^(V)(-aNe-b(?:C|F|\{I-aN}|\{V-iN}|N))($CODA) (.*)\^",
+        r"(V)(-aNe-b(?:C|F|\{I-aN}|\{V-iN}|N))($CODA)",
+        _wrap_all(lambda g: f"{g[0]}-aN-lI-fNIL"),
+        True,
+    ),
+    (
+        r"\^([AR]-aN-x)(?=[^ ]*-fVBN)([^ ]*?)($CODA) ([^>]*)\^",
+        r"([AR]-aN-x)(?=[^ ]*-fVBN)([^ ]*?)($CODA)",
+        _verbal_participle,
+        True,
+    ),
+    (
+        r"\^([AR]-aN(?!-x|-[cp]))([^ ]*?)(-[ir][A-Z]+)($CODA) <(WRB)([^>]*)> (?!<CC)([^\|]*<(?:JJ|ADJP|VB|VP|RB|WRB|IN|TO|[^ ]*-PRD).*)\^",
+        r"([AR]-aN(?!-x|-[cp]))([^ ]*?)(-[ir][A-Z]+)($CODA)",
+        _wh_degree,
+        False,
+    ),
+    (
+        r"\^(S)((?!-[cp])[^ ]*?)($CODA) <NP[^ ]* \[-NONE- \*\]> (<VP$NO_VP_HEAD \[VB.*)\^",
+        r"(S)((?!-[cp])[^ ]*?)($CODA)",
+        _imperative(True),
+        False,
+    ),
+    (
+        r"\^(S)((?!-[cp])[^ ]*?)($CODA) (<VP$NO_VP_HEAD \[VB.*)\^",
+        r"(S)((?!-[cp])[^ ]*?)($CODA)",
+        _imperative(False),
+        False,
+    ),
+    (
+        r"\^(S|V\-iN)((?!-[cp])[^ ]*?)($CODA) (<[^\]]*(?:MD|VB[A-Z]? (?:[Dd]oes|[Dd]o|[Dd]id|[Ii]s|[Aa]re|[Ww]as|[Ww]ere|[Hh]as|[Hh]ave|[Hh]ad)).*<NP.*)\^",
+        r"(S|V\-iN)((?!-[cp])[^ ]*?)($CODA)",
+        _spaced_none(_question),
+        False,
+    ),
+    (
+        r"\^([AR]-aN[^-]*(?!-x))([^ ]*?)($CODA) (<VBN [^>]*> <PP[^>]*> <S(?![^ ]*-PRP)[^ ]* \[NP[^ ]* \[-NONE- \*(?:-[0-9]*)?[\*\]].*)\^",
+        r"([AR]-aN[^-]*(?!-x))([^ ]*?)($CODA)",
+        _passive_pp,
+        False,
+    ),
+    (
+        r"\^([AR]-aN[^-]*(?!-x))([^ ]*?)($CODA) (<VBN [^>]*>( <[^\]]*>)* <[^>]* \[-NONE- \*(?:-[0-9]*)?[\*\]].*)\^",
+        r"([AR]-aN[^-]*(?!-x))([^ ]*?)($CODA)",
+        _spaced_none(_passive_flat),
+        False,
+    ),
+    (
+        r"\^([VIBLAGR]-aN(?!-x)|N)([^ ]*?)($CODA) (<.*) <SBAR[^ ]* \[WH[^ ]*(-[0-9]+)[^ ]* \[-NONE- [^ ]*\]\] \[S[^ ]* \[NP[^ ]* \[-NONE- \*T\*\5\]\] (\[VP[^ ]* \[TO to\][^>]*)\]>\^",
+        r"([VIBLAGR]-aN(?!-x)|N)([^ ]*?)($CODA)",
+        _sbar_last(_gap_to, _SBAR_REST, lambda i, lab: "I-aN-lM-fNIL"),
+        False,
+    ),
+    (
+        r"\^(A-aN(?!-x))([^ ]*?)($CODA) (<.*) <SBAR[^ ]* \[WHNP(-[0-9]+) \[-NONE- 0\]\] (\[IN for\] [^>]* \[NP[^ ]* \[-NONE- \*T\*\5\]\][^>]*)>\^",
+        r"(A-aN(?!-x))([^ ]*?)($CODA)",
+        _sbar_last(
+            _for_gap, lambda g: f"{g[0]}{g[1]}-b{{F-gN}}-lI-fNIL", lambda i, lab: f"F-gN{i}-lA-fNIL"
+        ),
+        False,
+    ),
+    (
+        r"\^(A-aN(?!-x))([^ ]*?)($CODA) (<.*) <SBAR[^ ]* \[WHNP(-[0-9]+) \[-NONE- 0\]\] \[S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] (\[VP[^ ]* \[TO to\][^>]* \[NP[^ ]* \[-NONE- \*T\*\5\]\][^>]*)\]>\^",
+        r"(A-aN(?!-x))([^ ]*?)($CODA)",
+        _sbar_last(
+            _to_object_gap,
+            lambda g: f"{g[0]}{g[1]}-b{{I-aN-gN}}-lI-fNIL",
+            lambda i, lab: f"I-aN-gN{i}-lA-fNIL",
+        ),
+        False,
+    ),
+    (
+        r"\^(A-aN(?!-x))([^ ]*?)($CODA) (<.*) <SBAR[^ ]* \[WHNP(-[0-9]+) \[-NONE- 0\]\] \[S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] (\[NP[^ ]* \[-NONE- \*T\*\5\]\][^>]*)\]>\^",
+        r"(A-aN(?!-x))([^ ]*?)($CODA)",
+        _sbar_last(
+            _object_gap,
+            lambda g: f"{g[0]}{g[1]}-b{{A-aN-gN}}-lI-fNIL",
+            lambda i, lab: f"A-aN-gN{i}-lA-fNIL",
+        ),
+        False,
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (<.*) <(SBAR[^ ]*) \[WHNP[^ ]*(-[0-9]+) \[-NONE- 0\]\] \[S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] ([^>]*\[-NONE- \*T\*\6\][^>]*)\]>\^",
+        _N,
+        _sbar_last(_relative_gap("WHNP"), _SBAR_REST, lambda i, lab: f"I-aN-gN{i}-lN-f{lab}"),
+        False,
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (<.*) <(SBAR[^ ]*) \[WH[^ ]*(-[0-9]+) \[-NONE- 0\]\] \[S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] ([^>]*\[-NONE- \*T\*\6\][^>]*)\]>\^",
+        _N,
+        _sbar_last(_relative_gap("WH"), _SBAR_REST, lambda i, lab: f"I-aN-g{{R-aN}}{i}-lN-f{lab}"),
+        False,
+    ),
+    (
+        r"\^([SQCFVIBLAGR])([^ x]*?)($CODA) (<.*\[-NONE- \*ICH\*(-[0-9]+)\].*) <(SBAR[^ ]*\5) \[WH[^ ]*(-[0-9]+) \[-NONE- 0\]\] \[S[^ ]* \[NP[^ ]* \[-NONE- \*\]\] ([^>]*) \[ADVP \[-NONE- \*T\*\7\]\]([^>]*)\]>\^",
+        r"([SQCFVIBLAGR])([^ x]*?)($CODA)",
+        _ich_adverb_gap,
+        False,
+    ),
+]
+_HAND.update(_whole(pattern, label, make, words) for pattern, label, make, words in _MISC)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# Rules with lookaheads. Most stay inside the node: `.*...\^` ends at its
+# closing `^`, and `[^\]]*` at a `]` inside it. A few read the rest of the
+# line, through `NodeState.after`; without it they leave the case to the regex.
+
+
+class _NoAfter(Exception):
+    """The rest of the line is not available."""
+
+
+def _after(state) -> list:
+    if state.after is None:
+        raise _NoAfter
+    return state.after()
+
+
+def _items_tokens(items):
+    """The labels and words of `items` and below, in line order, as `(text, node)` (`node` for labels)."""
+    for item in items:
+        if isinstance(item, str):
+            yield item, None
+        else:
+            yield item.label, item
+            yield from _items_tokens(item.children)
+
+
+def _angles(items):
+    """The `<...>` nodes among `items` and below, in line order."""
+    for _text, node in _items_tokens(items):
+        if node is not None and node.open == "<":
+            yield node
+
+
+def _whole_state(
+    pattern: str, label: str | None, make, words: bool = False
+) -> tuple[Key, Replacement]:
+    """`_whole` for a rule that also reads the rest of the line."""
+    holder = {}
+
+    def inner(node, g):
+        try:
+            return make(node, g, holder["state"])
+        except (_NoAfter, _Spaced):
+            return None
+
+    key, rule = _whole(pattern, label, inner, words)
+
+    def outer(state):
+        holder["state"] = state
+        return rule(state)
+
+    return key, outer
+
+
+def _label_in_context(pattern: str):
+    """A label regex with a lookahead that reads the start of the first child.
+
+    Matched against the label, a space, and `<`, the first child's label, a
+    space, and its first item (a word, or `[`).
+    """
+    regex = re.compile(interpolate(pattern, rules.VARIABLES) + " ", re.ASCII)
+
+    def match(node):
+        first = node.children[0] if node.children else None
+        context = ""
+        if isinstance(first, Marked):
+            inner = first.children[0] if first.children else None
+            context = "<" + first.label + (" " + inner if isinstance(inner, str) else " [")
+        found = regex.match(node.label + " " + context)
+        return found if found is not None and found.end() == len(node.label) + 1 else None
+
+    return match
+
+
+_NOMINAL_LABEL = _label_in_context(r"([AR]-aN(?!-x))([^ ]*?)(?=[^ ]*-f$NOMINALS)($CODA)")
+
+
+def _nominal_predicate(node, g):
+    found = _NOMINAL_LABEL(node)
+    if found is None or not node.children:
+        return False
+    return _rewrite(node, node.label, [_angle(f"N{found[2]}-lI-fNIL", node.children)])
+
+
+def _plural_noun(node, g):
+    if not node.label.endswith(("-fNN", "-fNNS")) or not node.children:
+        return False
+    if any(isinstance(c, Marked) for c in node.children):
+        return False
+    return _rewrite(node, node.label, [_angle(f"N-aD{g[0]}-lI-fNIL", node.children)])
+
+
+def _for_duration(node, g):
+    children = node.children
+    if len(children) != 2:
+        return False
+    prep, adverb = children
+    if not prep.label.startswith("IN") or not prep.children or prep.children[-1] != "for":
+        return False
+    if any(
+        t.startswith(("long", "awhile")) for t, n in _items_tokens(adverb.children) if n is None
+    ):
+        return False
+    label = adverb.label
+    first = adverb.children[0] if adverb.children else None
+    if not (
+        label.startswith("RB")
+        or (label.startswith("ADVP") and _node(first) and first.label.startswith("RB"))
+    ):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"R-aN-bN-lI-f{prep.label}", prep.children),
+            _angle(f"N-lA-f{label}", adverb.children),
+        ],
+    )
+
+
+_EMPTY_STAR = re.compile(r"\*(?:-[0-9]*)?")
+
+
+def _controlled(to: bool):
+    """`<S [NP [-NONE- *]] ...>` first, without `-SBJ`: a modifier clause (`to`: an infinitive)."""
+
+    def make(node, g):
+        children = node.children
+        if len(children) < 2:
+            return False
+        clause = children[0]
+        if not clause.label.startswith("S") or "-SBJ" in clause.label or len(clause.children) < 2:
+            return False
+        subject = clause.children[0]
+        if not _node(subject) or not subject.label.startswith("NP") or len(subject.children) != 1:
+            return False
+        trace = subject.children[0]
+        word = _only_word(trace) if _node(trace, "-NONE-") else None
+        if word is None or not _EMPTY_STAR.fullmatch(word):
+            return False
+        rest = children[1:]
+        if any(c.label.startswith("CC") for c in rest):
+            return False
+        if to:
+            holder = Marked("<", "", clause.children[1:], ">", None)
+            if not _first_head(holder, ("VB", "JJ", "IN", "MD", "TO"), "TO"):
+                return False
+            modifier = _angle("R-aN-lM-fNIL", [_angle("I-aN-lI-fNIL", clause.children[1:])])
+        else:
+            modifier = _angle("R-aN-lM-fNIL", clause.children[1:])
+        return _rewrite(
+            node, f"{g[0]}{g[1]}{g[2]}", [modifier, _angle(f"{g[0]}{g[1]}-lI-fNIL", rest)]
+        )
+
+    return _spaced_none(make)
+
+
+def _adverbial_clause(node, g):
+    children = node.children
+    if len(children) < 2:
+        return False
+    clause = children[0]
+    if not clause.label.startswith("SBAR") or "-SBJ" in clause.label or not clause.children:
+        return False
+    first = clause.children[0]
+    if isinstance(first, Marked):
+        if first.label.startswith("WH"):
+            return False
+        if first.label == "IN" and _first_word_starts(first, ("that", "for", "where", "when")):
+            return False
+    rest = children[1:]
+    cc = [i for i, c in enumerate(rest) if c.label.startswith("CC")]
+    if cc and any(c.label.startswith("SBAR") for c in rest[cc[0] + 1 :]):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"R-aN-lM-f{clause.label}", clause.children),
+            _angle(f"{g[0]}{g[1]}-lI-fNIL", rest),
+        ],
+    )
+
+
+_EITHER = ("either", "Either", "neither", "Neither", "nEither", "NEither", "both", "Both")
+
+
+def _nominal_premodifier(node, g):
+    children = node.children
+    if len(children) < 2:
+        return False
+    first, rest = children[0], children[1:]
+    label = first.label
+    ok = label.startswith(("RB", "PDT"))
+    if not ok and label in ("CC", "DT") and _first_word_starts(first, _EITHER):
+        ok = any(c.label.startswith("CC") for c in rest)
+    if (
+        not ok
+        and label == "DT"
+        and _first_word_starts(first, ("all", "All", "both", "Both", "half", "Half"))
+    ):
+        ok = True
+    if not ok and label.startswith(("ADJP", "QP")) and first.children:
+        last = first.children[-1]
+        ok = _node(last, "DT") and bool(last.children) and all(_word(w) for w in last.children)
+    if not ok:
+        return False
+    return _rewrite(
+        node,
+        "".join(g[:5]),
+        [
+            _angle(f"R-aN-x-lM-f{label}", first.children),
+            _angle(f"{g[0]}{g[1]}{g[2]}{g[3]}-lI-fNIL", rest),
+        ],
+    )
+
+
+def _degree_modifier(node, g, state):
+    children = node.children
+    if len(children) < 2:
+        return False
+    first, rest = children[0], children[1:]
+    if rest[0].label.startswith("CC"):
+        return False
+    label = first.label
+    ok = label.startswith(("DT", "PP", "RB", "ADVP")) or any(
+        t in label for t in ("-ADV", "-LOC", "-TMP")
+    )
+    ok = ok or _sbar_in(first)
+    if not ok and label.startswith("IN"):
+        try:
+            ok = _in_ahead(first, rest, state)
+        except (_NoAfter, _Spaced):
+            return None
+    if not ok:
+        return False
+    for child in rest:
+        if (
+            child.label.startswith(("JJ", "ADJP", "VB", "VP", "RB", "WRB", "IN", "TO"))
+            or "-PRD" in child.label
+        ):
+            break
+        if not _no_pipe(child):
+            return False
+    else:
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [_angle(f"R-aN-x-lM-f{label}", first.children), _angle(f"{g[0]}{g[1]}-lI-fNIL", rest)],
+    )
+
+
+def _in_ahead(first, rest, state) -> bool:
+    """`IN(?=[^\\|]*<IN)` from the first child's label: a later `<IN...>` with no `|` before it."""
+    if "|" in first.label[2:]:
+        return False
+    for text, _ in _items_tokens(first.children):
+        if "|" in text:
+            return False
+    for items in (rest, None):
+        if items is None:
+            items = _after(state)
+        for text, node in _items_tokens(items):
+            if node is not None and node.open == "<" and text.startswith("IN"):
+                return True
+            if "|" in text:
+                return False
+    return False
+
+
+def _no_pipe_after(node, state) -> bool:
+    """`(?!.*\\|)` after the label: no `|` in the node's children or the rest of the line."""
+    for text, _ in _items_tokens([*node.children, *_after(state)]):
+        if "|" in text:
+            return False
+    return True
+
+
+def _coordinate_trace(node, g, state):
+    children = node.children
+    if len(children) < 4:
+        return False
+    last = children[-1]
+    if len(last.children) != 1 or not _node(last.children[0], "-NONE-"):
+        return False
+    if not all(_word(w) for w in last.children[0].children) or not last.children[0].children:
+        return False
+    for i in range(len(children) - 3, 0, -1):
+        if children[i].label.startswith("CC"):
+            break
+    else:
+        return False
+    if not _no_pipe_after(node, state):
+        return False
+    node.children = [_angle(g[0], [*children[:i], children[i], *children[i + 1 : -1]]), last]
+    _send_back(node)
+    return True
+
+
+def _colon_series(nominal: bool):
+    def make(node, g, state):
+        children = node.children
+        if len(children) < 4:
+            return False
+        colon, item = children[0], children[1]
+        if len(colon.label) != 1 or _only_word(colon) != ":":
+            return False
+        if nominal and not item.label.startswith("NP"):
+            return False
+
+        def semi(c):
+            return len(c.label) == 1 and _first_word_starts(c, ";")
+
+        rest = children[2:]
+        if not semi(rest[0]) or not any(semi(c) for c in rest[1:]):
+            return False
+        if not _no_pipe_after(node, state):
+            return False
+        if nominal:
+            tail = item.label[2:]
+            inner = _angle(f"N{tail}", item.children)
+            outer = f"N{tail}-lA-fNIL"
+        else:
+            inner = _angle(item.label, item.children)
+            outer = f"{item.label}-lA-fNIL"
+        return _rewrite(node, node.label, [colon, _angle(outer, [inner, *rest])])
+
+    return make
+
+
+def _list_split(punct, conj, left, right):
+    """The first child holding just `punct` with a conjunction later that has a child after it."""
+
+    def make(node, g, state):
+        children = node.children
+        for i in range(1, len(children) - 1):
+            if punct is None:
+                if not children[i].label.startswith("CC"):
+                    continue
+            else:
+                if _only_word(children[i]) != punct:
+                    continue
+                if not any(conj(children[j]) for j in range(i + 1, len(children) - 1)):
+                    continue
+            if not _no_pipe_after(node, state):
+                return False
+            return _rewrite(
+                node, node.label, [_angle(left(g), children[:i]), _angle(right(g), children[i:])]
+            )
+        return False
+
+    return make
+
+
+def _no_cc_after(items, state) -> bool:
+    for node in _angles([*items, *_after(state)]):
+        if node.label.startswith("CC"):
+            return False
+    return True
+
+
+def _nominalized_clause(node, g, state):
+    children = node.children
+    if len(children) < 2:
+        return False
+    split = children[-1]
+    if not split.label.startswith(("SBAR-NOM", "SBARQ-NOM")):
+        return False
+    if not _no_cc_after(children, state):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"{g[0]}{g[1]}-lI-fNIL", children[:-1]),
+            _angle("A-aN-lM-fNIL", [_angle(f"N-lI-f{split.label}", split.children)]),
+        ],
+    )
+
+
+def _before_bracket(node, skip: int) -> list[str]:
+    """The labels and words of `node`'s text before its first `]`, its label from `skip` on."""
+    pieces = [node.label[skip:]]
+    for word, _closes, _owner, _i in _prefix_words(node):
+        pieces.append(word)
+    current = node
+    while True:
+        firsts = [c for c in current.children if isinstance(c, Marked)]
+        if not firsts:
+            break
+        current = firsts[0]
+        pieces.append(current.label)
+    return pieces
+
+
+def _embedded_question(split) -> bool:
+    label = split.label
+    if not label.startswith("SBAR"):
+        return False
+    if not label[4:].startswith(("-ADV", "-TMP")):
+        if any("whether" in t or "if" in t for t in _before_bracket(split, 4)):
+            return True
+    first = split.children[0] if split.children else None
+    if _node(first) and first.label.startswith("WH"):
+        if not any("that" in t or "-NONE-" in t for t in _before_bracket(first, 2)):
+            return True
+    return False
+
+
+def _colon_split(minimum_after: int):
+    def make(node, g):
+        children = node.children
+        if len(children) >= 2 and "-ADV" in children[0].label and _only_word(children[1]) == ":":
+            return False
+        for i in range(len(children) - 1 - minimum_after, 0, -1):
+            if _only_word(children[i]) == ":":
+                if minimum_after == 2 and not children[-1].label.startswith("SBAR"):
+                    return False
+                return _rewrite(
+                    node,
+                    f"{g[0]}{g[1]}{g[2]}",
+                    [
+                        _angle(f"{g[0]}{g[1]}-lI-fNIL", children[:i]),
+                        _angle("R-aN-lM-fNIL", children[i:]),
+                    ],
+                )
+        return False
+
+    return make
+
+
+def _appositive(node, g, state):
+    children = node.children
+    if len(children) < 2:
+        return False
+    split = children[-1]
+    label = split.label
+    if label.startswith("NP"):
+        tail = label[2:]
+    else:
+        at = label.rfind("-NOM")
+        if at < 0:
+            return False
+        tail = label[at + 4 :]
+
+    def first(n):
+        return n.label.startswith("NP") or "-NOM" in n.label
+
+    def second(n):
+        lab = n.label
+        if "-NOM" in lab:
+            return True
+        # `N[PS]?(?!-[pc])`: backtracking past an optional `P` or `S` means
+        # only a label starting `N-p` or `N-c` fails.
+        return lab.startswith("N") and not lab[1:].startswith(("-p", "-c"))
+
+    nodes = list(_angles([*children, *_after(state)]))
+    seen = False
+    ok = False
+    for n in nodes:
+        if seen and second(n):
+            ok = True
+            break
+        if first(n):
+            seen = True
+    if not ok or not _no_cc_after(children, state):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"{g[0]}{g[1]}-lI-fNIL", children[:-1]),
+            _angle("A-aN-lM-fNIL", [_angle(f"N-lI-fNS{tail}", split.children)]),
+        ],
+    )
+
+
+_LOOKAHEAD = [
+    _whole(
+        r"\^([AR]-aN(?!-x))([^ ]*?)(?=[^ ]*-f$NOMINALS)($CODA) (.*)\^",
+        None,
+        _nominal_predicate,
+        True,
+    ),
+    _whole(
+        r"\^(?=[^ ]*-fNNS? )N(?!-a)([^ ]*?)($CODA) ([^<\[]*)\^",
+        r"N(?!-a)([^ ]*?)($CODA)",
+        _plural_noun,
+        True,
+    ),
+    _whole(
+        r"\^(R-aN(?!-x))((?!-[cp])[^ ]*?)($CODA) <(IN[^>]* for)> <(?![^>]* long[^>]*)(?![^>]* awhile[^>]*)(RB[^>]*|ADVP[^ ]* \[RB[^>]*)>\^",
+        r"(R-aN(?!-x))((?!-[cp])[^ ]*?)($CODA)",
+        _for_duration,
+    ),
+    _whole(
+        r"\^([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA) <S(?![^ ]*-SBJ)[^ ]* \[NP[^ ]* \[-NONE- \*(?:-[0-9]*)?\]\] ($NO_AP_HEAD\[TO[^>]*)> (?!.*<CC.*\^)(<.*)\^",
+        r"([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA)",
+        _controlled(True),
+    ),
+    _whole(
+        r"\^([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA) <S(?![^ ]*-SBJ)[^ ]* \[NP[^ ]* \[-NONE- \*(?:-[0-9]*)?\]\] ([^>]*)> (?!.*<CC.*\^)(<.*)\^",
+        r"([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA)",
+        _controlled(False),
+    ),
+    _whole(
+        r"\^([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA) <(SBAR(?![^ ]*-SBJ)[^ ]* (?!\[IN that|\[IN for|\[IN where|\[IN when)(?!\[WH[^  ]*))([^>]*)> (?!.*<CC.*<SBAR.*\^)(<.*)\^",
+        r"([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA)",
+        _adverbial_clause,
+    ),
+    _whole(
+        r"\^(N(?!-aD|-[cp]))([^ ]*?)(-[ir][A-Z]+)?([^ \}]*?)($CODA) <(RB|PDT|(?:CC|DT) (?:[Nn]?[Ee]ither|[Bb]oth)(?=.*<CC.*\^)|DT (?:[Aa]ll|[Bb]oth|[Hh]alf)|(?:ADJP|QP)(?=[^>]*\[DT [^\]]*\]>))([^>]*)> (<.*)\^",
+        _N_MOD,
+        _nominal_premodifier,
+    ),
+    _whole_state(
+        r"\^([AR]-aN(?!-x|-[cp]))([^ ]*?)($CODA) <(DT|PP|RB|IN(?=[^\|]*<IN)|ADVP|[^ ]*-ADV|[^ ]*-LOC|[^ ]*-TMP|SBAR[^ ]* \[IN (?!that))([^>]*)> (?!<CC)([^\|]*<(?:JJ|ADJP|VB|VP|RB|WRB|IN|TO|[^ ]*-PRD).*)\^",
+        r"([AR]-aN(?!-x|-[cp]))([^ ]*?)($CODA)",
+        _degree_modifier,
+    ),
+    _whole_state(
+        r"\^([^C][^ ]*?)($CONJCODA)(?!.*\|) (<.*) (<CC[^>]*>) (<.*) (<[^ ]* \[-NONE- [^\]]*\]>)\^",
+        r"([^C][^ ]*?)($CONJCODA)",
+        _coordinate_trace,
+    ),
+]
+_LOOKAHEAD += [
+    _whole_state(
+        r"\^([^ ]*)($CONJCODA)(?!.*\|) (<. :>) <NP([^ ]*)([^>]*)> (<. ;.*<. ;.*)\^",
+        r"([^ ]*)($CONJCODA)",
+        _colon_series(True),
+    ),
+    _whole_state(
+        r"\^([^ ]*)($CONJCODA)(?!.*\|) (<. :>) <([^ ]*)([^>]*)> (<. ;.*<. ;.*)\^",
+        r"([^ ]*)($CONJCODA)",
+        _colon_series(False),
+    ),
+    _whole_state(
+        r"\^([A-Z]-[abrik].(?:-x)?)([^ cp]*?)($CODA)(?!.*\|) (<.*?) (<[^ ]* ;> .*<(?:CC|ADVP \[RB then|ADVP \[RB not|. ;)[^>]*> <.*)\^",
+        r"([A-Z]-[abrik].(?:-x)?)([^ cp]*?)($CODA)",
+        _list_split(
+            ";",
+            _CONJ_SEMI,
+            lambda g: f"{g[0]}{g[1]}-lC-fNIL",
+            lambda g: f"{g[0]}{g[1]}-pPs-c{{{g[0]}{g[1]}}}-lI-fNIL",
+        ),
+    ),
+    _whole_state(
+        r"\^([^ \-cp]*)($CODA)(?!.*\|) (<.*?) (<[^ ]* ;> .*<(?:CC|ADVP \[RB then|ADVP \[RB not|. ;)[^>]*> <.*)\^",
+        r"([^ \-cp]*)($CODA)",
+        _list_split(
+            ";", _CONJ_SEMI, lambda g: f"{g[0]}-lC-fNIL", lambda g: f"{g[0]}-pPs-c{g[0]}-lI-fNIL"
+        ),
+    ),
+    _whole_state(
+        r"\^([A-Z]-[abrik].(?:-x)?)([^ cp]*?)($RCONJCODA)(?!.*\|) (<.*?) (<[^ ]* ,> .*<(?:CC|ADVP \[RB then|ADVP \[RB not)[^>]*> <.*)\^",
+        r"([A-Z]-[abrik].(?:-x)?)([^ cp]*?)($RCONJCODA)",
+        _list_split(
+            ",",
+            _CONJ,
+            lambda g: f"{g[0]}{g[1]}-lC-fNIL",
+            lambda g: f"{g[0]}{g[1]}-pPc-c{{{g[0]}{g[1]}}}-lI-fNIL",
+        ),
+    ),
+    _whole_state(
+        r"\^([^ \-cp]*)($RCONJCODA)(?!.*\|) (<.*?) (<[^ ]* ,> .*<(?:CC|ADVP \[RB then|ADVP \[RB not)[^>]*> <.*)\^",
+        r"([^ \-cp]*)($RCONJCODA)",
+        _list_split(
+            ",", _CONJ, lambda g: f"{g[0]}-lC-fNIL", lambda g: f"{g[0]}-pPc-c{g[0]}-lI-fNIL"
+        ),
+    ),
+    _whole_state(
+        r"\^([A-Z]-[abrik].(?:-x)?)([^ cp]*?)($RCONJCODA)(?!.*\|) (<.*?) (<CC[^>]*> <.*)\^",
+        r"([A-Z]-[abrik].(?:-x)?)([^ cp]*?)($RCONJCODA)",
+        _list_split(
+            None,
+            None,
+            lambda g: f"{g[0]}{g[1]}-lC-fNIL",
+            lambda g: f"{g[0]}{g[1]}-c{{{g[0]}{g[1]}}}-lI-fNIL",
+        ),
+    ),
+    _whole_state(
+        r"\^([^ \-cp]*)(-[fghjlr](?![^ ]*}})[^ cp]*)(?!.*\|) (<.*?) (<CC[^>]*> <.*)\^",
+        r"([^ \-cp]*)(-[fghjlr](?![^ ]*}})[^ cp]*)",
+        _list_split(None, None, lambda g: f"{g[0]}-lC-fNIL", lambda g: f"{g[0]}-c{g[0]}-lI-fNIL"),
+    ),
+    _whole_state(
+        r"\^(N)([^ ]*?)($CODA) ((?!.*<CC)<.*) <(SBAR[Q]?-NOM)([^>]*)>\^", _N, _nominalized_clause
+    ),
+    _whole(
+        r"\^([SQCFVIBLAGR])([^ ]*?)($CODA) ((?!<[^ ]*-ADV[^>]*> <[^ ]* :>)<.*) (<[^ ]* :> <.*<SBAR[^>]*>)\^",
+        _SQ_R,
+        _colon_split(2),
+    ),
+    _whole(
+        r"\^([SQCFVIBLAGR](?![^ ]*-x))([^ ]*?)($CODA) ((?!<[^ ]*-ADV[^>]*> <[^ ]* :>)<.*) (<[^ ]* :> <.*)\^",
+        r"([SQCFVIBLAGR](?![^ ]*-x))([^ ]*?)($CODA)",
+        _colon_split(1),
+    ),
+    _whole_state(
+        r"\^(N)([^ ]*?)($CODA) ((?=.*<(?:NP|[^ ]*-NOM).*<(?:N[PS]?(?!-[pc])|[^ ]*-NOM))(?!.*<CC)<.*) <(NP|[^ ]*-NOM)([^>]*)>\^",
+        _N,
+        _appositive,
+    ),
+]
+_LOOKAHEAD += [
+    _hand_split(
+        r"\^(N(?!-a))([^ ]*?)($CODA) (<.*) <(SBAR(?!-ADV|-TMP)[^\]]*(?:whether|if)|SBAR[^ ]* \[WH(?![^\]]*that|[^\]]*-NONE-))([^>]*)>\^",
+        "last",
+        r"(N(?!-a))([^ ]*?)($CODA)",
+        _clause(
+            _spaced_none(_embedded_question),
+            lambda g: f"{g[0]}{g[1]}-k{{V-iN}}-lI-fNIL",
+            "V-iN-lN-f",
+        ),
+    ),
+    _hand_split(
+        r"\^([VIBLAGR]-aN(?!-x)|N)([^ ]*?)($CODA) (<.*) <(SBAR(?!-ADV|-TMP)[^\]]*(?:whether|if)|SBAR[^ ]* \[WH(?![^\]]*that|[^\]]*-NONE-))([^>]*)>\^",
+        "last",
+        r"([VIBLAGR]-aN(?!-x)|N)([^ ]*?)($CODA)",
+        _clause(
+            _spaced_none(_embedded_question),
+            lambda g: f"{g[0]}{g[1]}-b{{V-iN}}-lI-fNIL",
+            "V-iN-lA-f",
+        ),
+    ),
+    _hand_split(
+        r"\^(N)([^ ]*?)($CODA) (<.*) <(SQ(?=[^ ]* \[WH))([^>]*)>\^",
+        "last",
+        _N,
+        _clause(
+            lambda s: (
+                s.label.startswith("SQ")
+                and bool(s.children)
+                and _node(s.children[0])
+                and s.children[0].label.startswith("WH")
+            ),
+            lambda g: f"{g[0]}{g[1]}-bV-iN-lI-fNIL",
+            "V-iN-lA-f",
+        ),
+    ),
+]
+_HAND.update(_LOOKAHEAD)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# The fallback when no rule of section B applies: the last `<NP...>` child
+# becomes `<N...>`, then the last `<NN>`, `<NNS>`, or `<NNP>` child becomes
+# `<NP>`, `<NPS>`, or `<NPP>`; `run_node` repeats each while it applies.
+
+
+def _relabel_last(test, new):
+    @_guard
+    def rule(state: State) -> bool | None:
+        node = state.tree()
+        if node.open != "^":
+            return False
+        if node.spacing is not None:
+            return None
+        for child in reversed(node.children):
+            if isinstance(child, Marked):
+                if child.open != "<" or child.spacing is not None:
+                    return None
+                if test(child):
+                    child.label = new(child.label)
+                    state.set_tree(node, state._current)
+                    return True
+        return False
+
+    return rule
+
+
+if [key[1:3] for key in _FALLBACK] != [
+    (r"\^(.*)<NP(.*)\^", r"\^\1<N\2\^"),
+    (r"\^(.*)<NN(S|P)? (.*)\^", r"\^\1<NP\2 \3\^"),
+]:
+    raise ValueError("the fallback of top_down_node changed")
+_FALLBACK_RULES = {
+    _FALLBACK[0]: _relabel_last(lambda c: c.label.startswith("NP"), lambda lab: "N" + lab[2:]),
+    _FALLBACK[1]: _relabel_last(
+        lambda c: c.label in ("NN", "NNS", "NNP") and bool(c.children), lambda lab: "NP" + lab[2:]
+    ),
+}
+
+
+# The last rule of section D: under a current label starting `Ne`, the next
+# sibling's `-aN` becomes `-aNe`. It is the only rule that changes a node
+# after the current one; it needs `NodeState.after`.
+
+_NEXT_ARGUMENT = re.compile(r"[A-Z]*-aN(?!e)")
+
+
+def _expletive_sibling(state: State) -> bool | None:
+    node = state.tree()
+    if node.open != "^" or not node.label.startswith("Ne"):
+        return False
+    if state._end:
+        return False  # a closing bracket follows the node, not ` <`
+    if getattr(state, "after", None) is None:
+        return None
+    after = state.after()
+    if not after or not isinstance(after[0], Marked) or after[0].open != "<":
+        return False
+    sibling = after[0]
+    if sibling.close != ">" or sibling.spacing is not None:
+        return None
+    found = _NEXT_ARGUMENT.match(sibling.label)
+    if found is None or (found.end() == len(sibling.label) and not sibling.children):
+        return False
+    sibling.label = sibling.label[: found.end()] + "e" + sibling.label[found.end() :]
+    return True
+
+
+if _D[6][1:3] != (r"\^(Ne.*)\^ <([A-Z]*)-aN([^e][^>]*)>", r"\^\1\^ <\2-aNe\3>"):
+    raise ValueError("the last rule of section D changed")
+REPLACEMENTS = {**REPLACEMENTS, **_FALLBACK_RULES, _D[6]: _guard(_expletive_sibling)}
