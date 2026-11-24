@@ -62,6 +62,13 @@ that pass. These modules and arguments are provisional.
 treebank label (no lowercase letter) below a reannotated parent. It is
 provisional.
 
-`GCG15_VERSION` increments whenever `reannotate` would give any tree a
-different result. `ARTICLE` is the line ModelBlocks writes before the trees
+`GCG15_VERSION` is the latest published gcg15 version, which `reannotate`
+and `stages` give by default; it increments when a new version changes any
+tree's result. Earlier versions stay available as `reannotate(line,
+version=n)`: version 1 reproduces ModelBlocks exactly on WSJ. The version
+in development is `version=DEVELOPMENT`; it may change without notice, has
+no number, and should not be cached. It fixes ModelBlocks bugs as tree
+transforms, so far one: the bottom-up rule that makes a controller `NP-n`
+the subject of a clause `S [NP-SBJ [-NONE- *-n]]`, which in ModelBlocks
+pulls the children between them into the clause's subject. `ARTICLE` is the line ModelBlocks writes before the trees
 of each file.

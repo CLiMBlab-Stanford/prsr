@@ -105,3 +105,34 @@ def test_finish_matches_the_script(line):
     state = State(line + "\n", rules.VARIABLES, "rules", {}, None)
     rules.finish(state)
     assert transforms.finish_line(line + "\n") == state.text
+
+
+CONTROLLED = (
+    "(S (NP-SBJ (NNS notes)) (VP (VBD were) (VP (VBN priced) (NP-2 (-NONE- *-1))"
+    " (PP-CLR (IN at) (NP (CD 102))) (S-CLR (NP-SBJ (-NONE- *-2)) (VP (TO to) (VP (VB yield)"
+    " (NP (CD 7.5) (NN %))))))) (. .))"
+)
+
+
+def test_version_1_is_the_default_and_matches_the_regex_scripts():
+    from prsr.gcg import GCG15_VERSION, reannotate
+
+    assert GCG15_VERSION == 1
+    assert reannotate(CONTROLLED) == stages(CONTROLLED, {})[2]
+
+
+def test_development_version_keeps_siblings_out_of_the_controlled_clause():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    tree = reannotate(CONTROLLED, version=DEVELOPMENT)
+    assert "(L-aN-bI (L-aN-bI priced) (R-aN-lM (R-aN-bN at)" in tree
+    assert "(I-vN-lA (I-aN-b{B-aN} to)" in tree
+
+
+def test_unknown_versions_and_traced_development_are_rejected():
+    from prsr.gcg import DEVELOPMENT
+
+    with pytest.raises(ValueError):
+        stages(CONTROLLED, version=2)
+    with pytest.raises(ValueError):
+        stages(CONTROLLED, {}, version=DEVELOPMENT)

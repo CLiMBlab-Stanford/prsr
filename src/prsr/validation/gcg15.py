@@ -39,7 +39,7 @@ def reference(paths: Paths, section: str) -> None:
 
 def _check(job):
     line, references = job
-    for (name, _), mine, theirs in zip(STAGES, stages(line), references, strict=True):
+    for (name, _), mine, theirs in zip(STAGES, stages(line, version=1), references, strict=True):
         if mine != theirs:
             return name, line, mine, theirs
     return None

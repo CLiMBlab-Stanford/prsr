@@ -7,7 +7,7 @@ prsr's version constants tell such a cache when a result would change.
 | --- | --- |
 | `prsr.TRAIN_VERSION` | `train` would give a different grammar for the same trees and options |
 | `prsr.PARSE_VERSION` | exporting (`Grammar.pcfg`), compiling, or parsing would give different results for the same grammar and options |
-| `prsr.gcg.GCG15_VERSION` | `reannotate` would give any tree a different result |
+| `prsr.gcg.GCG15_VERSION` | a new gcg15 version is published, giving some tree a different result; earlier versions stay available with `reannotate(line, version=...)`, and the version in development is `version=prsr.gcg.DEVELOPMENT`, which has no number and must not be cached |
 
 Include the relevant constants in a cache key next to your inputs and
 options. Speedups and refactoring that leave every result identical do not

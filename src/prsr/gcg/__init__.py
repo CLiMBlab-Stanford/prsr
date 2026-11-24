@@ -46,6 +46,7 @@ __all__ = [
     "remove_operators",
     "ARTICLE",
     "GCG15_VERSION",
+    "DEVELOPMENT",
     "fail_tree",
     "kill_unaries",
     "ptb_lines",
@@ -55,13 +56,21 @@ __all__ = [
 ]
 
 GCG15_VERSION = 1
-"""Increment whenever `reannotate` would give any tree a different result.
+"""The latest published gcg15 version, which `reannotate` and `stages` give by default.
 
-Caches of reannotated trees, such as txtures' `gcg_treebank`, include it in
-their identity. Changes that keep the
-output identical, such as speedups or rewrites checked against all of WSJ,
-leave it alone.
+Each published version that changes any tree's result gets the next
+number, and earlier versions stay available through the `version`
+argument; version 1 reproduces ModelBlocks exactly on WSJ. The version in
+development is requested as `version=DEVELOPMENT`: its output may change
+without notice, so it has no number and must not be cached. Publishing it
+gives it the next number and makes it the default. Caches of reannotated
+trees, such as txtures' `gcg_treebank`, include the version in their
+identity. Changes that keep every published version's output identical,
+such as speedups or rewrites checked against all of WSJ, leave it alone.
 """
+
+DEVELOPMENT = "development"
+"""The `version` of the gcg15 revision in development (see `GCG15_VERSION`)."""
 
 ARTICLE = "!ARTICLE"
 """The line ModelBlocks writes before the trees of each treebank file."""
@@ -137,15 +146,20 @@ def fail_tree(line: str) -> str:
     return build(words) + "\n"
 
 
-def reannotate(line: str) -> str:
-    """The gcg15 tree for one tree line from `ptb_lines` (steps 2-6), without a newline."""
-    return stages(line)[2]
+def reannotate(line: str, version: int | str = GCG15_VERSION) -> str:
+    """The gcg15 tree for one tree line from `ptb_lines` (steps 2-6), without a newline.
+
+    `version` selects a published gcg15 version or `DEVELOPMENT` (see
+    `GCG15_VERSION`).
+    """
+    return stages(line, version=version)[2]
 
 
 def stages(
     line: str,
     replacements: Mapping[str, Mapping[Key, Replacement]] | None = None,
     observer: Observer | None = None,
+    version: int | str = GCG15_VERSION,
 ) -> tuple[str, str, str]:
     """The line after the fixes (step 2), the annotation (step 3), and step 6, without newlines.
 
@@ -163,8 +177,20 @@ def stages(
     rule of steps 2 to 4), the regex scripts run, rule by rule. A
     `"top_down"` or `"bottom_up"` entry walks the tree for that pass with
     the given functions, running the regex of any rule without one. The
-    last element is `reannotate(line)`.
+    last element is `reannotate(line, version)`.
+
+    `version` selects a published gcg15 version or `DEVELOPMENT` (see
+    `GCG15_VERSION`). Version 1 reproduces ModelBlocks exactly on WSJ. The
+    development version also fixes the bottom-up rule that makes a
+    controller `NP-n` the subject of a clause `S [NP-SBJ [-NONE- *-n]]`
+    when other children lie between or after them. Versions other than 1
+    need `replacements` and `observer` to be `None`. Raises `ValueError`
+    for an unknown version.
     """
+    if version not in (1, DEVELOPMENT):
+        raise ValueError(f"unknown gcg15 version {version!r}")
+    if version != 1 and (replacements is not None or observer is not None):
+        raise ValueError("replacements and observer trace gcg15 version 1 only")
     fixed = repairs.repair_line(line + "\n") if replacements is None and observer is None else None
     if fixed is None:
         text = State(line + "\n", fixes.VARIABLES, "fixes", _for("fixes", replacements), observer)
@@ -179,7 +205,7 @@ def stages(
                 rules.normalize(text)
                 line = text.text
             for node_rules in (rules.bottom_up_first, rules.bottom_up_second):
-                line = transforms.rules_bottom_up(line, node_rules, up, observer)
+                line = transforms.rules_bottom_up(line, node_rules, up, observer, version)
         else:
             rules.bottom_up(text)
             line = text.text

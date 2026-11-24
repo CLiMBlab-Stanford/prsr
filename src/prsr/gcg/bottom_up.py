@@ -31,7 +31,7 @@ from prsr.gcg import rules
 from prsr.gcg.engine import Key, Marked, Replacement, State
 from prsr.gcg.top_down import _guard, _node, _only_word, _rewrite
 
-__all__ = ["REPLACEMENTS"]
+__all__ = ["REPLACEMENTS", "replacements"]
 
 
 def _keys(function) -> list[Key]:
@@ -168,7 +168,7 @@ def _controlled_by(clause) -> str | None:
     return word[1:] if word is not None and word.startswith("*-") else None
 
 
-def _controller(send_back: bool):
+def _controller(send_back: bool, corrected: bool = False):
     """`<NP-n ...> <S [NP-SBJ [-NONE- *-n]] ...>` last: the `NP` becomes the clause's subject.
 
     The regex reads across children: it takes the last such `NP` and the
@@ -177,6 +177,11 @@ def _controller(send_back: bool):
     only the last two children are edited here. Other cases are left to
     the regex, as is every match of the second pass, which sends the node
     back.
+
+    `corrected` (the gcg15 version in development) makes the edit wherever the regex would
+    match in the first pass: the `NP` is removed and its content becomes
+    the clause's subject, and the clause and the children between them
+    stay where they are.
     """
 
     def make(node):
@@ -202,7 +207,9 @@ def _controller(send_back: bool):
         # the regex takes the last such `NP`, then the last clause after it
         i = max(i for i, _ in pairs)
         j = max(j for k, j in pairs if k == i)
-        if j != i + 1 or j != len(children) - 1 or len(children[j].children) < 2:
+        if not corrected and (
+            j != i + 1 or j != len(children) - 1 or len(children[j].children) < 2
+        ):
             return None
         np, clause = children[i], children[j]
         index = _INDEXED_NP.fullmatch(np.label)[1]
@@ -213,7 +220,9 @@ def _controller(send_back: bool):
             "]",
             None,
         )
-        return _rewrite(node, node.label, [*children[:i], new, *children[j + 1 :]])
+        return _rewrite(
+            node, node.label, [*children[:i], *children[i + 1 : j], new, *children[j + 1 :]]
+        )
 
     return make
 
@@ -479,3 +488,12 @@ _SECOND_RULES = [
     _relabel(_s(lambda node: "AS" if not _has_vp(node) else None)),
 ]
 REPLACEMENTS.update({key: _rule(make) for key, make in zip(_SECOND, _SECOND_RULES, strict=True)})
+
+
+def replacements(version) -> dict[Key, Replacement]:
+    """The tree rules of the bottom-up passes for a gcg15 version (`prsr.gcg.GCG15_VERSION`)."""
+    if version == 1:
+        return REPLACEMENTS
+    if version == "development":
+        return {**REPLACEMENTS, _FIRST[2]: _rule(_controller(False, corrected=True))}
+    raise ValueError(f"unknown gcg15 version {version}")

@@ -425,6 +425,7 @@ def rules_bottom_up(
     node_rules,
     replacements: Mapping[Key, Replacement] | None = None,
     observer: Observer | None = None,
+    version: int | str = 1,
 ) -> str:
     """`prsr.gcg.rules.bottom_up_pass(line, node_rules)` on one line, walking the tree.
 
@@ -437,13 +438,14 @@ def rules_bottom_up(
     leaves brackets of different kinds paired, which one rule of the first
     pass can, or the walk meets another state it does not reproduce, the
     regex pass runs on the whole line instead. By default only the tree
-    rules of `prsr.gcg.bottom_up.REPLACEMENTS` run, and a case they leave
+    rules of `prsr.gcg.bottom_up.replacements(version)` run (`version` as
+    for `prsr.gcg.stages`), and a case they leave
     to the regex sends the line to the regex pass; `replacements` and
     `observer` are as for `rules_top_down`.
     """
     strict = replacements is None and observer is None
     if replacements is None:
-        replacements = bottom_up.REPLACEMENTS
+        replacements = bottom_up.replacements(version)
     far = _FAR_BOTTOM_UP.get(node_rules)
     if far is None:
         far = _FAR_BOTTOM_UP[node_rules] = top_down.far_keys(node_rules)
