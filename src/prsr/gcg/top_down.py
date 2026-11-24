@@ -1742,3 +1742,161 @@ _SBAR = [
 ]
 _HAND.update(_hand_split(pattern, "last", label, make) for pattern, label, make in _SBAR)
 REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# A first child that becomes a modifier or determiner of the rest.
+
+
+def _label_starts(*prefixes: str, contains: tuple[str, ...] = ()):
+    def test(split):
+        return split.label.startswith(prefixes) or any(c in split.label for c in contains)
+
+    return test
+
+
+def _not_first(*prefixes: str):
+    """`(?!<P)` before the other children: the first of them does not start with a prefix."""
+    return lambda others: not others[0].label.startswith(prefixes)
+
+
+def _subject_clause(word: str):
+    """`SBAR[^ ]*-SBJ[^\\]]*word`: an `SBAR...-SBJ` whose text before its first `]` has `word`."""
+
+    def test(split):
+        if not split.label.startswith("SBAR"):
+            return False
+        at = split.label.find("-SBJ", 4)
+        if at < 0:
+            return False
+        found = _leftmost(split)
+        if found is None:
+            return None
+        path, first = found
+        texts = [split.label[at + 4 :], *(n.label for n in path[1:]), first]
+        return any(word in t for t in texts)
+
+    return test
+
+
+def _possessor(node: Marked) -> bool:
+    """Whether a `[POS 's]` or `[POS ']` is somewhere below `node`."""
+    for child in node.children:
+        if isinstance(child, Marked):
+            if _node(child, "POS") and _only_word(child) in ("'", "'s"):
+                return True
+            if _possessor(child):
+                return True
+    return False
+
+
+def _first(test, child, other, head, others_test=None):
+    """When `test(split)`, the first child gets label `child(split.label)`, the rest `other(g)`."""
+
+    def make(g, split, others):
+        passed = test(split)
+        if not passed:
+            return passed
+        if others_test is not None and not others_test(others):
+            return False
+        return head(g), [_angle(child(split.label), split.children), _angle(other(g), others)]
+
+    return make
+
+
+_HEAD3 = lambda g: f"{g[0]}{g[1]}{g[2]}"  # noqa: E731
+_HEAD5 = lambda g: "".join(g[:5])  # noqa: E731
+_N_MOD = r"(N(?!-aD|-[cp]))([^ ]*?)(-[ir][A-Z]+)?([^ \}]*?)($CODA)"
+_N_DET = r"(N(?!-aD))([^ ]*?)(-[ir][^- \}]*)?([^ \}]*?)($CODA)"
+_FIRST = [
+    (
+        r"\^([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA) <(NP-ADV|NP-TMP)([^>]*)> (?!<CC)(<.*)\^",
+        r"([SQCFVIBLAG](?!-a)|[VIBLG]-aN)((?!-[cp])[^ ]*?)($CODA)",
+        _first(
+            _label_starts("NP-ADV", "NP-TMP"),
+            lambda label: f"R-aN-lM-fNS-TMP{label[6:]}",
+            _REST_LABEL,
+            _HEAD3,
+            _not_first("CC"),
+        ),
+    ),
+    (
+        r"\^(C(?!(?:-)?r)|[SQFVIBLAG](?!-a)|[VIBLG]-aN|[VIBLG]-a\{A-aN})((?!-[cp])[^ ]*?)($CODA) <(DT|PP|RB|IN|ADVP|CC|FRAG|[^ ]*-ADV|[^ ]*-LOC|[^ ]*-TMP)([^>]*)> (?!<CC)(<.*)\^",
+        r"(C(?!(?:-)?r)|[SQFVIBLAG](?!-a)|[VIBLG]-aN|[VIBLG]-a\{A-aN})((?!-[cp])[^ ]*?)($CODA)",
+        _first(
+            _label_starts(
+                "DT", "PP", "RB", "IN", "ADVP", "CC", "FRAG", contains=("-ADV", "-LOC", "-TMP")
+            ),
+            lambda label: f"R-aN-lM-f{label}",
+            _REST_LABEL,
+            _HEAD3,
+            _not_first("CC"),
+        ),
+    ),
+    (
+        r"\^(N(?!-aD|-[cp]))([^ ]*?)(-[ir][A-Z]+)?([^ \}]*?)($CODA) <(CC)([^>]*)> (<(?!PP|WHPP).*)\^",
+        _N_MOD,
+        _first(
+            _label_starts("CC"),
+            lambda label: f"R-aN-x-lM-f{label}",
+            lambda g: f"{g[0]}{g[1]}{g[2]}{g[3]}-lI-fNIL",
+            _HEAD5,
+            _not_first("PP", "WHPP"),
+        ),
+    ),
+    (
+        r"\^(N(?!-aD|-[cp]))([^ ]*?)(-[ir][A-Z]+)?([^ \}]*?)($CODA) <(ADVP|PP)([^>]*)> (?!<CC)(<.*)\^",
+        _N_MOD,
+        _first(
+            _label_starts("ADVP", "PP"),
+            lambda label: f"R-aN-lM-f{label}",
+            lambda g: f"{g[0]}{g[1]}{g[2]}{g[3]}-lI-fNIL",
+            _HEAD5,
+            _not_first("CC"),
+        ),
+    ),
+    (
+        r"\^([VIBLAG](?!-aN(?!e)))([^ ]*?)($CODA) <(SBAR[^ ]*-SBJ[^\]]*that)([^>]*)> (<.*)\^",
+        r"([VIBLAG](?!-aN(?!e)))([^ ]*?)($CODA)",
+        _first(
+            _subject_clause("that"),
+            lambda label: f"C-lA-f{label}",
+            lambda g: f"{g[0]}-aN{g[1]}-lI-fNIL",
+            _HEAD3,
+        ),
+    ),
+    (
+        r"\^([VIBLAG](?!-aN(?!e)))([^ ]*?)($CODA) <(SBAR[^ ]*-SBJ[^\]]*for)([^>]*)> (<.*)\^",
+        r"([VIBLAG](?!-aN(?!e)))([^ ]*?)($CODA)",
+        _first(
+            _subject_clause("for"),
+            lambda label: f"F-lA-f{label}",
+            lambda g: f"{g[0]}-aN{g[1]}-lI-fNIL",
+            _HEAD3,
+        ),
+    ),
+    (
+        r"\^(N(?!-aD))([^ ]*?)(-[ir][^- \}]*)?([^ \}]*?)($CODA) <NP([^>]*\[POS 's?\])([^>]*)> (<.*)\^",
+        _N_DET,
+        _first(
+            lambda split: split.label.startswith("NP") and _possessor(split),
+            lambda label: f"D-lA-fNS{label[2:]}",
+            lambda g: f"N-aD{g[1]}{g[2]}{g[3]}-lI-fNIL",
+            _HEAD5,
+        ),
+    ),
+    (
+        r"\^(N(?!-aD))([^ ]*?)(-[ir][^- \}]*)?([^ \}]*?)($CODA) <(DT|PRP\$|PRP|NP[^>]*\[POS 's?\])([^>]*)> (<.*)\^",
+        _N_DET,
+        _first(
+            lambda split: (
+                split.label.startswith(("DT", "PRP"))
+                or (split.label.startswith("NP") and _possessor(split))
+            ),
+            lambda label: f"D-lA-f{label}",
+            lambda g: f"N-aD{g[1]}{g[2]}{g[3]}-lI-fNIL",
+            _HEAD5,
+        ),
+    ),
+]
+_HAND.update(_hand_split(pattern, "first", label, make) for pattern, label, make in _FIRST)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
