@@ -31,7 +31,7 @@ from re import _parser
 
 from prsr.gcg import rules
 from prsr.gcg.engine import CURRENT, Key, Marked, Replacement, State, read, write
-from prsr.gcg.perl import _compile, interpolate
+from prsr.gcg.perl import _compile, interpolate, replacement_pieces
 
 __all__ = ["REPLACEMENTS", "NodeState"]
 
@@ -990,3 +990,187 @@ REPLACEMENTS = {**REPLACEMENTS, **dict(zip(_D[:5], _GAPS, strict=True)), _D[5]: 
 def far_keys(function) -> frozenset[Key]:
     """The rules of a node function of `prsr.gcg.rules` that can read past the current node."""
     return frozenset(key for key in _rule_keys(function) if _far(key))
+
+
+# Section B rules that split off the first or the last child, read from their
+# patterns. For the last child:
+#
+#   \^LABEL (<.*) <CHILD>\^   =>   \^HEAD <A> <B>\^
+#
+# and for the first, `\^LABEL <CHILD> (<.*)\^`. LABEL must match the whole
+# current label. The split child must be a `<...>` node; CHILD is a label
+# prefix followed by `[^>]*`, either as a group of its own or at the end of
+# its last group, so it tests only the child's label. The other children,
+# `(<.*)`, must start with a `<...>` node. The replacement's two new
+# children are a node labeled from a template over the other children and
+# the split child relabeled, with the rest of its label and its children
+# kept. LABEL, CHILD, and the templates are pieces of the rule's own pattern
+# and replacement, so label tests stay regexes on labels, and children are
+# handled as nodes.
+
+
+def _within_label(parsed) -> bool:
+    """Like `_label_only`, but allowing lookarounds that cannot match a space."""
+    for op, av in parsed:
+        name = str(op)
+        if name in ("ASSERT", "ASSERT_NOT"):
+            if _can_match(av[1], 32):
+                return False
+        elif name in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"):
+            if not _within_label(av[2]):
+                return False
+        elif name == "SUBPATTERN":
+            if not _within_label(av[3]):
+                return False
+        elif name == "BRANCH":
+            if not all(_within_label(branch) for branch in av[1]):
+                return False
+        elif not _label_only([(op, av)]):
+            return False
+    return True
+
+
+def _expand(pieces, groups: dict[int, str | None]) -> str:
+    return "".join(p if isinstance(p, str) else groups.get(p) or "" for p in pieces)
+
+
+_TWO_CHILDREN = re.compile(r"\\\^(?P<head>[^ <>]*) <(?P<a>[^<>]*)> <(?P<b>[^<>]*)>\\\^")
+_OTHERS = re.compile(r"(?P<label>[^ ]*) \\(?P<group>\d)")
+_RELABELED = re.compile(r"(?P<label>[^ ]*)\\(?P<group>\d)")
+_REST = "[^>]*"
+
+
+def _label_pattern(items: list[str]) -> bool:
+    try:
+        return all(_within_label(_parser.parse(item, re.ASCII)) for item in items)
+    except re.error:
+        return False
+
+
+def _child_pattern(items: list[str]) -> tuple[str, bool] | None:
+    """CHILD as a regex on the child's label whose last group ends where the rest starts.
+
+    Returns the regex and whether that group is the rest alone (`([^>]*)`)
+    rather than a group that also holds a label prefix. `None` when CHILD
+    has another shape.
+    """
+    if not items:
+        return None
+    last = items[-1]
+    if last == f"({_REST})":
+        prefix, alone = items[:-1], True
+        inner = ""
+    elif last.startswith("(") and not last.startswith("(?") and last.endswith(f"{_REST})"):
+        prefix, alone = items[:-1], False
+        inner = last[1 : -len(_REST) - 1]
+        if not _label_pattern(_items(inner)) if inner else False:
+            return None
+    else:
+        return None
+    if not _label_pattern(prefix):
+        return None
+    return "".join(prefix) + "(" + inner + ")", alone
+
+
+def _split(key: Key) -> Replacement | None:
+    """A tree rule for a section B rule that splits off its first or last child, or `None`."""
+    python = interpolate(key[1], rules.VARIABLES)
+    items = _items(python)
+    if not items or items[0] != "\\^" or " " not in items:
+        return None
+    space = items.index(" ")
+    label_items, tail = items[1:space], items[space + 1 :]
+    if tail[:3] == ["(<.*)", " ", "<"] and tail[-2:] == [">", "\\^"]:
+        side, child_items = "last", tail[3:-2]
+    elif tail[:1] == ["<"] and tail[-4:] == [">", " ", "(<.*)", "\\^"]:
+        side, child_items = "first", tail[1:-4]
+    else:
+        return None
+    if not _label_pattern(label_items):
+        return None
+    child_pattern = _child_pattern(child_items)
+    replacement = _TWO_CHILDREN.fullmatch(key[2])
+    if child_pattern is None or replacement is None:
+        return None
+    try:
+        label_regex = re.compile("".join(label_items), re.ASCII)
+        child_regex = re.compile(child_pattern[0], re.ASCII)
+    except re.error:
+        return None
+    k = label_regex.groups
+    if side == "last":
+        others, first_child = k + 1, k + 2
+    else:
+        first_child, others = k + 1, k + 1 + child_regex.groups
+    rest = first_child + child_regex.groups - 1
+    pieces = []
+    for part in (replacement["a"], replacement["b"]):
+        found = _OTHERS.fullmatch(part)
+        if found is not None and int(found["group"]) == others:
+            pieces.append(("others", replacement_pieces(found["label"], rules.VARIABLES)))
+            continue
+        found = _RELABELED.fullmatch(part)
+        if found is not None and int(found["group"]) == rest:
+            pieces.append(("child", replacement_pieces(found["label"], rules.VARIABLES)))
+            continue
+        return None
+    if sorted(kind for kind, _ in pieces) != ["child", "others"]:
+        return None
+    head = replacement_pieces(replacement["head"], rules.VARIABLES)
+    used = [p for _, ps in pieces for p in ps] + head
+    if any(isinstance(p, int) and p in (others, rest) for p in used):
+        return None
+
+    @_guard
+    def rule(state: State) -> bool | None:
+        node = state.tree()
+        if node.open != "^":
+            return False
+        if node.spacing is not None:
+            return None
+        children = node.children
+        if len(children) < 2:
+            return False
+        split, rest_children = (
+            (children[-1], children[:-1]) if side == "last" else (children[0], children[1:])
+        )
+        if not isinstance(rest_children[0], Marked) or rest_children[0].open != "<":
+            return False
+        if not isinstance(split, Marked) or split.open != "<" or split.close != ">":
+            return False
+        if not split.children:
+            return None
+        matched = label_regex.fullmatch(node.label)
+        if matched is None:
+            return False
+        child = child_regex.match(split.label)
+        if child is None:
+            return False
+        groups = {i + 1: g for i, g in enumerate(matched.groups())}
+        groups.update({first_child + i: g for i, g in enumerate(child.groups())})
+        suffix = split.label[child.start(child_regex.groups) :]
+        new = []
+        for kind, template in pieces:
+            if kind == "others":
+                new.append(Marked("<", _expand(template, groups), rest_children, ">", None))
+            else:
+                label = _expand(template, groups) + suffix
+                new.append(Marked("<", label, split.children, ">", split.spacing))
+        node.label = _expand(head, groups)
+        node.children = new
+        state.set_tree(node, state._current)
+        return True
+
+    return rule
+
+
+def _split_rules() -> dict[Key, Replacement]:
+    found = {}
+    for key in _B:
+        rule = _split(key)
+        if rule is not None:
+            found[key] = rule
+    return found
+
+
+REPLACEMENTS = {**REPLACEMENTS, **_split_rules()}
