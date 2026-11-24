@@ -1244,8 +1244,8 @@ def _hand_split(pattern: str, side: str, label: str, make) -> tuple[Key, Replace
         if matched is None:
             return False
         made = make(matched.groups(""), split, list(others))
-        if made is False:
-            return False
+        if made is None or made is False:
+            return made
         node.label, node.children = made
         state.set_tree(node, state._current)
         return True
@@ -1414,4 +1414,331 @@ _HAND = dict(
         ),
     ]
 )
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# Small clauses: a last child `S-TOBE` + one of V, I, B, A (the category of
+# the predicate) + S (with a subject) or P (without), from the fixes.
+
+_EMPTY_SUBJECT = re.compile(r"\*[^A-Z ]*")
+
+
+def _empty_subject(child) -> bool:
+    """`$EMPTY_SUBJ`: `[NP... [-NONE- *...]]` with no capital letter in the trace."""
+    if not _node(child) or not child.label.startswith("NP") or len(child.children) != 1:
+        return False
+    trace = child.children[0]
+    if not _node(trace, "-NONE-"):
+        return False
+    word = _only_word(trace)
+    return word is not None and _EMPTY_SUBJECT.fullmatch(word) is not None
+
+
+def _mentions(nodes, text: str) -> bool:
+    """Whether a label or word at or below `nodes` contains `text`."""
+    for node in nodes:
+        if isinstance(node, str):
+            if text in node:
+                return True
+        elif text in node.label or _mentions(node.children, text):
+            return True
+    return False
+
+
+def _tobe(
+    kinds: str, phrases: str, build, *, empty=False, adverbial=False, spaced=True, others=None
+):
+    """A last child `S-TOBE<kind><phrase>...`; `build(g, kind, split, rest, others)` makes the node.
+
+    `empty` requires and drops a first `$EMPTY_SUBJ` child; `spaced` requires
+    a child after the label (or after the subject); `adverbial` requires
+    `-ADV` or `-PRP` in the label after its first 8 characters; `others`
+    tests the other children.
+    """
+
+    def make(g, split, other):
+        label = split.label
+        if not label.startswith("S-TOBE") or len(label) < 8:
+            return False
+        if label[6] not in kinds or label[7] not in phrases:
+            return False
+        if adverbial and "-ADV" not in label[8:] and "-PRP" not in label[8:]:
+            return False
+        rest = split.children
+        if empty:
+            if not rest or not _empty_subject(rest[0]):
+                return False
+            rest = rest[1:]
+        if spaced and not rest:
+            return False
+        if others is not None and not others(other):
+            return False
+        return build(g, label[6], split, rest, other)
+
+    return make
+
+
+def _dash_before(other) -> bool:
+    """`(<.* <. -->)`: at least two others, the last a `<X -->` with a one-character label."""
+    last = other[-1]
+    return (
+        len(other) >= 2
+        and _node(last, open="<")
+        and len(last.label) == 1
+        and _only_word(last) == "--"
+    )
+
+
+def _modifier_clause(wrap: str | None, label: str = "R-aN-lM-f"):
+    """The clause becomes a modifier, its predicate wrapped in `<wrap...>` when given."""
+
+    def build(g, kind, split, rest, other):
+        if wrap is None:
+            clause = _angle(f"{label}{split.label}", rest)
+        else:
+            clause = _angle(f"{label}NIL", [_angle(f"{wrap}{split.label}", rest)])
+        return f"{g[0]}{g[1]}{g[2]}", [_angle(f"{g[0]}{g[1]}-lI-fNIL", other), clause]
+
+    return build
+
+
+def _argument_clause(link: str, attachment: str, braced=True):
+    """The clause becomes a `<kind>-aN` argument (`-b`, `-k`) of the rest."""
+
+    def build(g, kind, split, rest, other):
+        category = f"{kind}-aN" if braced else kind
+        wrapped = f"{{{category}}}" if braced else category
+        return f"{g[0]}{g[1]}{g[2]}", [
+            _angle(f"{g[0]}{g[1]}-{link}{wrapped}-lI-fNIL", other),
+            _angle(f"{category}-{attachment}-f{split.label}", rest),
+        ]
+
+    return build
+
+
+_SQ = r"([SQCFVIBLAGRN])([^ x]*?)($CODA)"
+_SQ_V = r"(?![^ ]*-v)([SQCFVIBLAGRN])([^ x]*?)($CODA)"
+_NONE = lambda other: _mentions(other, "-NONE-")  # noqa: E731
+_TOBE = [
+    (
+        r"\^([SQCFVIBLAGRN])([^ x]*?)($CODA) (<.*) <(S-TOBE[I]S[^ ]*(?:-ADV|-PRP)[^ ]*) $EMPTY_SUBJ ([^>]*)>\^",
+        _SQ,
+        _tobe("I", "S", _modifier_clause("I-aN-lI-f"), empty=True, adverbial=True),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ x]*?)($CODA) (<.*) <(S-TOBE[A]S[^ ]*(?:-ADV|-PRP)[^ ]*) $EMPTY_SUBJ ([^>]*)>\^",
+        _SQ,
+        _tobe("A", "S", _modifier_clause(None), empty=True, adverbial=True),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ x]*?)($CODA) (<.*) <(S-TOBE[I]P[^ ]*(?:-ADV|-PRP)[^ ]*) ([^>]*)>\^",
+        _SQ,
+        _tobe("I", "P", _modifier_clause("I-aN-lI-f"), adverbial=True),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ x]*?)($CODA) (<.*) <(S-TOBE[A]P[^ ]*(?:-ADV|-PRP)[^ ]*) ([^>]*)>\^",
+        _SQ,
+        _tobe("A", "P", _modifier_clause(None), adverbial=True),
+    ),
+    (
+        r"\^(N)([^ x]*?)($CODA) (<.* <. -->) <(S-TOBE[A]P[^ ]*) ([^>]*)>\^",
+        r"(N)([^ x]*?)($CODA)",
+        _tobe("A", "P", _modifier_clause(None, "A-aN-lM-f"), others=_dash_before),
+    ),
+    (
+        r"\^(?![^ ]*-v)([SQCFVIBLAGRN])([^ x]*?)($CODA) (<.*) <(S-TOBE([VIBA])S[^ ]*) $EMPTY_SUBJ ([^>]*)>\^",
+        _SQ_V,
+        _tobe("VIBA", "S", _argument_clause("b", "lA"), empty=True),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ x]*?)($CODA) (<.*-NONE-.*) <(S-TOBE([VIBA])S[^ ]*) $EMPTY_SUBJ ([^>]*)>\^",
+        _SQ,
+        _tobe("VIBA", "S", _argument_clause("b", "lA"), empty=True, others=_NONE),
+    ),
+    (
+        r"\^(N(?!-a))([^ x]*?)($CODA) (<.*) <(S-TOBE([VIBA])P[^ ]*) ([^>]*)>\^",
+        r"(N(?!-a))([^ x]*?)($CODA)",
+        _tobe("VIBA", "P", _argument_clause("k", "lN")),
+    ),
+    (
+        r"\^(?![^ ]*-v)([SQCFVIBLAGRN])([^ x]*?)($CODA) (<.*) <(S-TOBE([VIBA])P[^ ]*) ([^>]*)>\^",
+        _SQ_V,
+        _tobe("VIBA", "P", _argument_clause("b", "lA")),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ x]*?)($CODA) (<.*-NONE-.*) <(S-TOBE([VIBA])P[^ ]*) ([^>]*)>\^",
+        _SQ,
+        _tobe("VIBA", "P", _argument_clause("b", "lA"), others=_NONE),
+    ),
+]
+
+
+def _adverbial_clause(g, kind, split, rest, other):
+    return f"{g[0]}{g[1]}{g[2]}", [
+        _angle(f"{g[0]}{g[1]}-lI-fNIL", other),
+        _angle("R-aN-lM-fNIL", [_angle(f"{kind}-lI-fS{split.label}", rest)]),
+    ]
+
+
+_TOBE += [
+    (
+        r"\^([SQCFVIBLAGR])([^ x]*?)($CODA) (<.*) <(S-TOBE([IA])S[^ ]*(?:-ADV|-PRP)[^>]*)>\^",
+        r"([SQCFVIBLAGR])([^ x]*?)($CODA)",
+        _tobe("IA", "S", _adverbial_clause, adverbial=True, spaced=False),
+    ),
+    (
+        r"\^(C)([^ ]*?)($CODA) (<.*) <(S-TOBE([V])S[^>]*)>\^",
+        r"(C)([^ ]*?)($CODA)",
+        _tobe("V", "S", _argument_clause("b", "lA", braced=False), spaced=False),
+    ),
+    (
+        r"\^(N(?!-a))([^ ]*?)(-[fghjlpi][^ \}]*) (<.*) <(S-TOBE([VIBA])[SP][^>]*)>\^",
+        r"(N(?!-a))([^ ]*?)(-[fghjlpi][^ \}]*)",
+        _tobe("VIBA", "SP", _argument_clause("k", "lN", braced=False), spaced=False),
+    ),
+    (
+        r"\^([VIBLAGR]-aN(?!-x)|N-aD)([^ ]*?)($CODA) (<.*) <(S-TOBE([VIBA])[SP][^>]*)>\^",
+        r"([VIBLAGR]-aN(?!-x)|N-aD)([^ ]*?)($CODA)",
+        _tobe("VIBA", "SP", _argument_clause("b", "lA", braced=False), spaced=False),
+    ),
+]
+_HAND.update(_hand_split(pattern, "last", label, make) for pattern, label, make in _TOBE)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
+
+
+# Subordinate clauses: a last child `SBAR...` tested on its first words.
+
+
+def _leftmost(node: Marked):
+    """The nodes from `node` down its first children, and the first word, or `None`.
+
+    These are what a pattern sees of a `[...]` node before its first `]`.
+    """
+    path = [node]
+    while True:
+        if not path[-1].children:
+            return None
+        first = path[-1].children[0]
+        if isinstance(first, str):
+            return path, first
+        if not _node(first):
+            return None
+        path.append(first)
+
+
+def _sbar_first_word(words: tuple[str, ...], nominal_ok: bool):
+    def test(split):
+        if not split.label.startswith("SBAR"):
+            return False
+        if not nominal_ok and "-NOM" in split.label[4:]:
+            return False
+        found = _leftmost(split)
+        return None if found is None else found[1].startswith(words)
+
+    return test
+
+
+_WH_INDEX = re.compile(r"WH[^ ]*-[0-9]+")
+
+
+def _relative(split) -> bool | None:
+    """`SBAR$SUITABLE_REL_CLAUSE`: a `WH...-n` node on the left edge over a non-trace node."""
+    if not split.label.startswith("SBAR"):
+        return False
+    found = _leftmost(split)
+    if found is None:
+        return None
+    path, word = found
+    for i, wh in enumerate(path[1:-1], 1):
+        below = path[i + 1]
+        if _WH_INDEX.fullmatch(wh.label) and not below.label.startswith("-NONE-"):
+            after = below.children[0]
+            if not (isinstance(after, str) and after.startswith("what")):
+                return True
+    return False
+
+
+def _wh_which(which: bool):
+    def test(split):
+        if not split.label.startswith("SBAR") or not split.children:
+            return False
+        first = split.children[0]
+        if not _node(first) or not first.label.startswith("WH"):
+            return False
+        found = re.search(r"-[0-9]", first.label[2:])
+        if found is None:
+            return False
+        return not which or _mentions([*first.children, *split.children[1:]], "which")
+
+    return test
+
+
+def _for_clause(split) -> bool:
+    if not split.label.startswith("SBAR") or len(split.children) < 2:
+        return False
+    first = split.children[0]
+    return _node(first) and _only_word(first) == "for"
+
+
+def _clause(test, other, child, head=None):
+    """When `test(split)`, the rest becomes `other` and the clause `child` + its label."""
+
+    def make(g, split, others):
+        passed = test(split)
+        if not passed:
+            return passed
+        return (f"{g[0]}{g[1]}{g[2]}" if head is None else head(g)), [
+            _angle(other(g), others),
+            _angle(f"{child}{split.label}", split.children),
+        ]
+
+    return make
+
+
+_REST_LABEL = lambda g: f"{g[0]}{g[1]}-lI-fNIL"  # noqa: E731
+_SQ_R = r"([SQCFVIBLAGR])([^ ]*?)($CODA)"
+_N = r"(N)([^ ]*?)($CODA)"
+_SBAR = [
+    (
+        r"\^([SQCFVIBLAGR])([^ ]*?)($CODA) (<.*) <(SBAR(?![^ ]*-NOM)[^\]]* (?:where|when))([^>]*)>\^",
+        _SQ_R,
+        _clause(_sbar_first_word(("where", "when"), False), _REST_LABEL, "V-rN-lN-f"),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (<.*) <(SBAR(?![^ ]*-NOM)[^\]]* (?:where|when))([^>]*)>\^",
+        _N,
+        _clause(_sbar_first_word(("where", "when"), False), _REST_LABEL, "C-rN-lN-f"),
+    ),
+    (
+        r"\^([SQCFVIBLAGR])([^ ]*?)($CODA) (<.*) <(SBAR)([^ ]* \[WH[^ ]*-[0-9]+[^>]*which[^>]*)>\^",
+        _SQ_R,
+        _clause(_wh_which(True), _REST_LABEL, "V-rN-lN-f"),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (<.*) <(SBAR)([^ ]* \[WH[^ ]*-[0-9]+[^>]*)>\^",
+        _N,
+        _clause(_wh_which(False), _REST_LABEL, "C-rN-lN-f"),
+    ),
+    (
+        r"\^(N)([^ ]*?)($CODA) (<.*) <(SBAR$SUITABLE_REL_CLAUSE)>\^",
+        _N,
+        _clause(_relative, _REST_LABEL, "C-rN-lN-f"),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])-aNc([^ ]*?)($CODA) (<.*) <(SBAR$SUITABLE_REL_CLAUSE)>\^",
+        r"([SQCFVIBLAGRN])-aNc([^ ]*?)($CODA)",
+        _clause(
+            _relative,
+            lambda g: f"{g[0]}-aN{g[1]}-lI-fNIL",
+            "C-rN-lA-f",
+            head=lambda g: f"{g[0]}-aNc{g[1]}{g[2]}",
+        ),
+    ),
+    (
+        r"\^([SQCFVIBLAGRN])([^ ]*?)($CODA) (<.*) <(SBAR[^ ]* \[[^ ]* for\] [^>]*)>\^",
+        r"([SQCFVIBLAGRN])([^ ]*?)($CODA)",
+        _clause(_for_clause, lambda g: f"{g[0]}{g[1]}-bF-lI-fNIL", "F-lA-f"),
+    ),
+]
+_HAND.update(_hand_split(pattern, "last", label, make) for pattern, label, make in _SBAR)
 REPLACEMENTS = {**REPLACEMENTS, **_HAND}
