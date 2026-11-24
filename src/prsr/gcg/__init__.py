@@ -160,25 +160,33 @@ def stages(
     (`prsr.gcg.transforms.rules_top_down`) with the rules in
     `prsr.gcg.top_down.REPLACEMENTS`. With `replacements` or `observer`
     given, it runs as the regex script on the whole line, unless
-    `replacements` has a `"top_down"` entry, which is then used for it.
+    `replacements` has a `"top_down"` entry, which is then used for it; a
+    `"bottom_up"` entry likewise walks the tree for the bottom-up passes
+    (`prsr.gcg.transforms.rules_bottom_up`, by default with the rules in
+    `prsr.gcg.bottom_up.REPLACEMENTS`).
     """
     text = State(line + "\n", fixes.VARIABLES, "fixes", _for("fixes", replacements), observer)
     fixes.fix(text)
     fixed = text.text
     text = State(fixed, rules.VARIABLES, "rules", _for("rules", replacements), observer)
     if (replacements is None and observer is None) or (replacements and "top_down" in replacements):
-        if replacements is None:
-            rules.normalize(text)
-            line = text.text
+        if replacements is None or "bottom_up" in replacements:
+            up = None if replacements is None else replacements["bottom_up"]
+            line = transforms.normalize_line(fixed) if replacements is None else None
+            if line is None:
+                rules.normalize(text)
+                line = text.text
             for node_rules in (rules.bottom_up_first, rules.bottom_up_second):
-                line = transforms.rules_bottom_up(line, node_rules)
+                line = transforms.rules_bottom_up(line, node_rules, up, observer)
         else:
             rules.bottom_up(text)
             line = text.text
         down = None if replacements is None else replacements["top_down"]
         line = transforms.rules_top_down(line, down, observer)
-        text = State(line, rules.VARIABLES, "rules", {}, observer)
-        rules.finish(text)
+        finished = transforms.finish_line(line) if replacements is None else None
+        text = State(line if finished is None else finished, rules.VARIABLES, "rules", {}, observer)
+        if finished is None:
+            rules.finish(text)
     else:
         rules.annotate(text)
     annotated = text.text

@@ -19,13 +19,23 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
-from prsr.gcg import rules, structural, top_down
+from prsr.gcg import bottom_up, rules, structural, top_down
 from prsr.gcg.engine import CURRENT, Key, Marked, Observer, Replacement, State, read
 from prsr.gcg.engine import write as write_marked
-from prsr.gcg.perl import PerlString
+from prsr.gcg.perl import PerlString, interpolate
+from prsr.gcg.trees import parse
 from prsr.trees import Tree
 
-__all__ = ["kill_unaries", "kill_unaries_line", "rules_top_down", "write"]
+__all__ = [
+    "finish",
+    "finish_line",
+    "kill_unaries",
+    "kill_unaries_line",
+    "normalize",
+    "normalize_line",
+    "rules_top_down",
+    "write",
+]
 
 
 def kill_unaries(tree: Tree) -> Tree:
@@ -99,6 +109,114 @@ def kill_unaries_line(text: str) -> str:
 _TOKEN = re.compile(r"\(|\)|[^\s()]+")
 
 
+# The category normalization at the start of annotate-gcg15.pl
+# (prsr.gcg.rules.normalize).
+
+
+def normalize_line(text: str) -> str | None:
+    """`normalize` on one line, or `None` for a line with irregular spacing."""
+    body = text.rstrip("\n")
+    try:
+        tree = parse(body)
+    except ValueError:
+        return None
+    if str(tree) != body:
+        return None
+    return write(normalize(tree)) + text[len(body) :]
+
+
+def normalize(tree: Tree) -> Tree:
+    """`prsr.gcg.rules.normalize` on a tree, in place.
+
+    The root gets its role and category: `N-lS-f` before `NP` (unless
+    `NP-f...`), `A-aN-lS-f` before `FRAG`, and `S-lS-f` before anything
+    else. Then, among each node's children, a run of preterminals over
+    `as`, `well`, `as` is grouped under `CONJP`; a run of a `VB...`
+    preterminal (not `VB` over `wait...`), any number of `,` and `VB...`
+    pairs, a `CC...` preterminal, and a `VB...` preterminal is grouped
+    under the first one's label. Finally labels starting `CONJP` and
+    `NML` start `CC` and `NN` instead.
+    """
+    label = tree.label
+    if not label.startswith(("NP", "FRAG")):
+        tree.label = "S-lS-f" + label
+    elif label.startswith("FRAG"):
+        tree.label = "A-aN-lS-f" + label
+    elif not label.startswith("NP-f"):
+        tree.label = "N-lS-f" + label
+    for group in (_as_well_as, _verb_coordination):
+        _group_runs(tree, group)
+    _rename_prefixes(tree)
+    return tree
+
+
+def _preterminal(node: Tree) -> bool:
+    """A bracket over words only (`[^()]*` inside it)."""
+    return not node.is_leaf and all(c.is_leaf for c in node.children)
+
+
+def _over(node: Tree, word: str) -> bool:
+    return _preterminal(node) and [c.label for c in node.children] == [word]
+
+
+def _as_well_as(children: list[Tree], i: int) -> tuple[int, str] | None:
+    run = children[i : i + 3]
+    if len(run) == 3 and all(_over(n, w) for n, w in zip(run, ("as", "well", "as"), strict=True)):
+        return i + 3, "CONJP"
+    return None
+
+
+def _verb_coordination(children: list[Tree], i: int) -> tuple[int, str] | None:
+    first = children[i]
+    if not _preterminal(first) or not first.label.startswith("VB"):
+        return None
+    if first.label == "VB" and first.children and first.children[0].label.startswith("wait"):
+        return None
+    j = i + 1
+    while j + 1 < len(children) and _over(children[j], ",") and children[j].label == ",":
+        if not (_preterminal(children[j + 1]) and children[j + 1].label.startswith("VB")):
+            break
+        j += 2
+    if j + 1 < len(children):
+        cc, verb = children[j], children[j + 1]
+        if _preterminal(cc) and cc.label.startswith("CC") and _preterminal(verb):
+            if verb.label.startswith("VB"):
+                return j + 2, first.label
+    return None
+
+
+def _group_runs(node: Tree, group) -> None:
+    """Group runs of `node`'s children (and below) that `group` finds, left to right."""
+    if node.is_leaf:
+        return
+    children = node.children
+    i = 0
+    found = []
+    while i < len(children):
+        run = group(children, i)
+        if run is None:
+            found.append(children[i])
+            i += 1
+        else:
+            end, label = run
+            found.append(Tree(label, children[i:end]))
+            i = end
+    node.children = found
+    for child in children:  # the original children: one pass, as the regex makes
+        _group_runs(child, group)
+
+
+def _rename_prefixes(node: Tree) -> None:
+    if node.is_leaf:
+        return
+    if node.label.startswith("CONJP"):
+        node.label = "CC" + node.label[5:]
+    if node.label.startswith("NML"):
+        node.label = "NN" + node.label[3:]
+    for child in node.children:
+        _rename_prefixes(child)
+
+
 # The top-down pass of annotate-gcg15.pl (prsr.gcg.rules.top_down).
 
 
@@ -163,7 +281,15 @@ def _top_down(text: str, replacements, observer) -> str:
                 seen.append(_rest(path)[len(near) :])
             return seen[0]
 
-        state = top_down.NodeState(current, near, far, replacements, observer)
+        state = top_down.NodeState(
+            current,
+            near,
+            far,
+            replacements,
+            observer,
+            after=lambda path=path: _after(path),
+            rest=lambda path=path, near=near: _rest(path)[len(near) :],
+        )
         try:
             top_down.run_node(state)
             node = state.tree()
@@ -213,6 +339,14 @@ def _near(path: list[tuple[Marked, int]]) -> str:
             break
         closers.append(parent.close)
     return "".join(closers)
+
+
+def _after(path: list[tuple[Marked, int]]) -> list:
+    """The items after the current node in line order, as `top_down.NodeState.after` gives them."""
+    found = []
+    for parent, index in reversed(path):
+        found.extend(parent.children[index + 1 :])
+    return found
 
 
 def _rest(path: list[tuple[Marked, int]]) -> str:
@@ -303,18 +437,21 @@ def rules_bottom_up(
     leaves brackets of different kinds paired, which one rule of the first
     pass can, or the walk meets another state it does not reproduce, the
     regex pass runs on the whole line instead. `replacements` (by default
-    the guards in `prsr.gcg.structural.REPLACEMENTS["rules"]`) and
+    the guards in `prsr.gcg.structural.REPLACEMENTS["rules"]` and the tree
+    rules in `prsr.gcg.bottom_up.REPLACEMENTS`) and
     `observer` are as for `rules_top_down`.
     """
     if replacements is None:
-        replacements = structural.REPLACEMENTS["rules"]
+        replacements = {**structural.REPLACEMENTS["rules"], **bottom_up.REPLACEMENTS}
     far = _FAR_BOTTOM_UP.get(node_rules)
     if far is None:
         far = _FAR_BOTTOM_UP[node_rules] = top_down.far_keys(node_rules)
     try:
         return _bottom_up(text, node_rules, replacements, observer, far)
     except _Unsupported:
-        line = State(text, rules.VARIABLES, "rules", replacements, observer)
+        # tree rules need a node state; the regex pass on the line gets the rest
+        plain = {k: v for k, v in replacements.items() if k not in bottom_up.REPLACEMENTS}
+        line = State(text, rules.VARIABLES, "rules", plain, observer)
         rules.bottom_up_pass(line, node_rules)
         return line.text
 
@@ -347,7 +484,15 @@ def _bottom_up(text: str, node_rules, replacements, observer, far_keys) -> str:
                 seen.append(_rest(path)[len(near) :])
             return seen[0]
 
-        state = top_down.NodeState(node, near, far, replacements, observer, far_keys)
+        state = top_down.NodeState(
+            node,
+            near,
+            far,
+            replacements,
+            observer,
+            far_keys,
+            rest=lambda near=near: _rest(path)[len(near) :],
+        )
         try:
             node_rules(state)
             new = state.tree()
@@ -379,3 +524,287 @@ def _parenthesize(node: Marked) -> None:
     for child in node.children:
         if isinstance(child, Marked):
             _parenthesize(child)
+
+
+# The cleanup after the top-down pass (prsr.gcg.rules.finish), on a `Marked`
+# tree with `(` brackets, which can hold the empty brackets `(X)` that
+# deleting empty categories leaves.
+
+
+def finish_line(text: str) -> str | None:
+    """`prsr.gcg.rules.finish` on one line, or `None` for a line with irregular spacing."""
+    body = text.rstrip("\n")
+    end = text[len(body) :]
+    try:
+        root = read(body, CURRENT["rules"])
+    except ValueError:
+        return None
+    if _spaced(root):
+        return None
+    try:
+        finish(root)
+    except _Unsupported:
+        return None
+    return write_marked(root) + end
+
+
+def _spaced(node) -> bool:
+    return isinstance(node, Marked) and (
+        node.spacing is not None or any(_spaced(c) for c in node.children)
+    )
+
+
+def finish(root: Marked) -> Marked:
+    """`prsr.gcg.rules.finish` on a tree, in place.
+
+    Empty categories for gaps with fillers are deleted, trace numbers are
+    taken off gap tags, and labels are rewritten as the script's last
+    substitutions do. Raises `_Unsupported` where a substitution would
+    reach across a label or word, which the tree does not reproduce.
+    """
+    while _delete_empty(root):
+        pass
+    _tokens(root, lambda t, spaced: re.sub(r"(-[gh]\{[VC]-rN})-[0-9]+", r"\1", t))
+    _tokens(root, lambda t, spaced: re.sub(r"(-[gh]\{?[A-Z](-a.)?}?)-[0-9]+", r"\1", t))
+    _labels(root, lambda lab: re.sub(r"^L-aN([^ ]*)-fVB[A-Z]*", r"L-aN\1-fVBN", lab))
+    _labels(root, lambda lab: "N-aD" + lab[1:] if lab.startswith("$") else lab)
+
+    def tobe(token, spaced):
+        for found in re.finditer("-TOBE", token):
+            if found.end() + 2 > len(token):
+                raise _Unsupported
+        return re.sub("-TOBE..", "", token)
+
+    _tokens(root, tobe)
+    _tokens(root, lambda t, spaced: re.sub(r"(-[hk]O)(-[hk]\{I-aN\})", r"\2\1", t))
+    _split_preterminals(root, _complement_tag)
+    _k_before_word(root)
+    _tokens(root, lambda t, spaced: t.replace("-k", "-h") if spaced else t)
+    _split_preterminals(root, _role_tag)
+    _split_preterminals(root, _filler_gap)
+    _split_preterminals(root, _participle)
+    _labels_before_word(root, _gerund)
+    _tokens(root, lambda t, spaced: t.replace("-lI", ""))
+    _tokens(root, lambda t, spaced: t.replace("-x", "") if spaced else t)
+    return root
+
+
+def _words_only(node) -> bool:
+    return bool(node.children) and all(isinstance(c, str) for c in node.children)
+
+
+def _gap_digits(label: str, end: int) -> set[str]:
+    """The digits `d` with a `-d` after a `-g` or `-h` in `label[:end]`."""
+    first = min((i for i in (label.find("-g"), label.find("-h")) if i >= 0), default=-1)
+    if first < 0:
+        return set()
+    return {
+        label[q + 1]
+        for q in range(first + 2, end - 1)
+        if label[q] == "-" and label[q + 1].isdigit()
+    }
+
+
+def _trace_starts(node, prefixes) -> bool:
+    """A `...-NONE-` bracket over words whose text starts with one of `prefixes`."""
+    return (
+        isinstance(node, Marked)
+        and node.label.endswith("-NONE-")
+        and _words_only(node)
+        and " ".join(node.children).startswith(prefixes)
+    )
+
+
+def _chain(node, depth: int):
+    """The bracket `depth` single-child steps below `node`, or `None`."""
+    for _ in range(depth):
+        if len(node.children) != 1 or not isinstance(node.children[0], Marked):
+            return None
+        node = node.children[0]
+    return node
+
+
+_KINDS = ("*T*", "*ICH*", "*RNR*", "*INTERNAL*")
+
+
+def _gap_trace(depth: int):
+    def test(node) -> bool:
+        if depth == 0:
+            if not node.label.endswith("-NONE-"):
+                return False
+            digits = _gap_digits(node.label, len(node.label) - 6)
+            trace = node
+        else:
+            digits = _gap_digits(node.label, len(node.label))
+            trace = _chain(node, depth)
+        if not digits or trace is None:
+            return False
+        return _trace_starts(trace, tuple(k + "-" + d for k in _KINDS for d in digits))
+
+    return test
+
+
+def _passive_trace(depth: int):
+    def test(node) -> bool:
+        label = node.label
+        if depth == 0:
+            if not label.endswith("-NONE-") or "-v" not in label[:-6]:
+                return False
+            trace = node
+        else:
+            if "-v" not in label:
+                return False
+            trace = _chain(node, depth)
+        return trace is not None and _trace_starts(trace, ("*",))
+
+    return test
+
+
+_DELETIONS = [
+    (_gap_trace(3), True),
+    (_gap_trace(2), True),
+    (_gap_trace(1), False),
+    (_gap_trace(0), False),
+    (_passive_trace(1), False),
+    (_passive_trace(0), False),
+]
+
+
+def _delete_empty(root: Marked) -> bool:
+    """One pass of the script's deletion loop: the first deletion that applies, everywhere if global."""
+    for test, everywhere in _DELETIONS:
+        if _delete(root, test, everywhere):
+            return True
+    return False
+
+
+def _delete(node, test, everywhere: bool) -> bool:
+    """Delete the brackets below `node` that `test` accepts: all of them, or the first in line order."""
+    deleted = False
+    kept = []
+    for i, child in enumerate(node.children):
+        if isinstance(child, Marked) and test(child):
+            deleted = True
+            if not everywhere:
+                node.children = [*kept, *node.children[i + 1 :]]
+                return True
+            continue
+        kept.append(child)
+        if isinstance(child, Marked) and _delete(child, test, everywhere):
+            deleted = True
+            if not everywhere:
+                node.children = [*kept, *node.children[i + 1 :]]
+                return True
+    node.children = kept
+    return deleted
+
+
+def _tokens(node, change) -> None:
+    """Rewrite each label and word with `change(token, spaced)`, `spaced` if a space follows it."""
+    node.label = change(node.label, bool(node.children))
+    last = len(node.children) - 1
+    for i, child in enumerate(node.children):
+        if isinstance(child, str):
+            node.children[i] = change(child, i < last)
+        else:
+            _tokens(child, change)
+
+
+def _labels(node, change) -> None:
+    node.label = change(node.label)
+    for child in node.children:
+        if isinstance(child, Marked):
+            _labels(child, change)
+
+
+def _split_preterminals(node, split) -> None:
+    """Replace each bracket over words only: `split(node)` gives its new label and child label."""
+    if _words_only(node):  # the root itself
+        found = split(node)
+        if found is not None:
+            label, inner = found
+            node.children = [Marked("(", inner, node.children, ")", None)]
+            node.label = label
+        return
+    _split_below(node, split)
+
+
+def _split_below(node, split) -> None:
+    for child in node.children:
+        if isinstance(child, Marked):
+            if _words_only(child):
+                found = split(child)
+                if found is not None:
+                    label, inner = found
+                    child.children = [Marked("(", inner, child.children, ")", None)]
+                    child.label = label
+            else:
+                _split_below(child, split)
+
+
+def _complement_tag(node):
+    at = node.label.rfind("-k")
+    if at < 0:
+        return None
+    head, tail = node.label[:at], node.label[at + 2 :]
+    return f"{head}-h{tail}", f"{head}-b{tail}"
+
+
+def _k_before_word(node) -> None:
+    """`-k(?=[^ \\)]* [^\\(])`: `-k` becomes `-b` in a token followed by a word."""
+    items = node.children
+    if items and isinstance(items[0], str):
+        node.label = node.label.replace("-k", "-b")
+    for i, child in enumerate(items):
+        if isinstance(child, str):
+            if i + 1 < len(items) and isinstance(items[i + 1], str):
+                items[i] = child.replace("-k", "-b")
+        else:
+            _k_before_word(child)
+
+
+def _role_tag(node):
+    label = node.label
+    if label.endswith("-l"):
+        raise _Unsupported
+    for at in range(len(label) - 3, -1, -1):
+        if label[at : at + 2] == "-l" and label[at + 2] != "I":
+            return label, label[:at] + "-lI" + label[at + 3 :]
+    return None
+
+
+_FILLER = re.compile(r"(.*)-g(\{R-aN}|\{C-rN})(?!})(.*)")
+
+
+def _filler_gap(node):
+    found = _FILLER.fullmatch(node.label)
+    return None if found is None else (node.label, found[1] + found[3])
+
+
+def _participle(node):
+    if len(node.children) != 1:
+        return None
+    if re.fullmatch(interpolate(r"[AR]-aN$CODA-fVBN", rules.VARIABLES), node.label) is None:
+        return None
+    return node.label, "L-aN-bN-fVBN"
+
+
+_GERUND_HEADS = ("A-aN", "A-aN-x", "R-aN", "R-aN-x", "N-aD", "N")
+
+
+def _gerund(label: str) -> str:
+    if not label.endswith("-fVBG"):
+        return label
+    for head in _GERUND_HEADS:
+        if label.startswith(head) and len(label) - 5 >= len(head):
+            return f"G-aN{label[len(head) : -5]}-fVBG-o"
+    return label
+
+
+def _labels_before_word(node, change) -> None:
+    """Rewrite the labels of brackets whose first item is a word."""
+    if node.children and isinstance(node.children[0], str):
+        node.label = change(node.label)
+    for child in node.children:
+        if isinstance(child, Marked):
+            _labels_before_word(child, change)

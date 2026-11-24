@@ -43,3 +43,65 @@ def test_kill_unaries_ignores_spacing():
 def test_kill_unaries_rejects_a_line_that_is_not_a_tree():
     with pytest.raises(ValueError):
         kill_unaries("(S (A w)\n")
+
+
+NORMALIZE = [
+    "(S (NP (DT the) (NN dog)) (VP (VBD ran)))",
+    "(NP (DT the) (NN dog))",
+    "(NP-fX (DT the))",
+    "(FRAG (NP (NN dog)))",
+    "(S (ADVP (RB as) (RB well) (IN as)) (NP (NN x)))",
+    "(S (VP (VBD ran) (, ,) (VBD jumped) (CC and) (VBD sang)))",
+    "(S (VP (VBD ran) (CC and) (VBD sang)))",
+    "(S (VP (VB wait) (CC and) (VB see)))",
+    "(S (VP (VBZ waits) (CC and) (VBZ sees)))",
+    "(S (VP (VBD ran) (, ,) (VBD jumped) (, ,) (CC and) (VBD sang)))",
+    "(S (VP (VBD ran) (, ,) (NN x) (CC and) (VBD sang)))",
+    "(S (CONJP (RB not) (RB only)) (NML (NN x)) (NP (NML-1 (NN y))))",
+    "(S (VP (VBD ran) (CC and) (VBD sang) (CC and) (VBD went)))",
+]
+
+
+@pytest.mark.parametrize("line", NORMALIZE)
+def test_normalize_matches_the_script(line):
+    from prsr.gcg import rules, transforms
+    from prsr.gcg.engine import State
+    from prsr.gcg.trees import parse
+
+    state = State(line + "\n", rules.VARIABLES, "rules", {}, None)
+    rules.normalize(state)
+    assert transforms.write(transforms.normalize(parse(line))) + "\n" == state.text
+
+
+FINISH = [
+    "(S-lS-fIN @)",
+    "(N-kN-fNN x)",
+    "(S (N-gN-1-fNP (N-fNP (N-fNP (N-fNP (-NONE- *T*-1))))) (V (VBD x)))",
+    "(S (N-gN-12-fNP (N-fNP (N-fNP (-NONE- *T*-1)))) (V (VBD x)))",
+    "(S (N-hN-1-fNP (N (-NONE- *ICH*-1))) (V (VBD x)) (N-gN-2-fNP (N (-NONE- *T*-2))))",
+    "(S (N-gN-1-NONE- *T*-1) (V (VBD x)))",
+    "(S (A-aN-vN-fVP (-NONE- *-3)) (V (VBD x)))",
+    "(S (A-aN-v-NONE- *) (V (VBD x)) (B (A-aN-v-NONE- *)))",
+    "(S (P (N-gN-1 (-NONE- *T*-1))) (N-gN-1 (-NONE- *T*-1)))",
+    "(S-g{V-rN}-1-fS (V-g{R-aN}-2 (VBD x)) (V-gN-3 (VBD y)))",
+    "(L-aN-x-fVBD (VBD gone))",
+    "($-lI-f$ $)",
+    "(S-TOBEVS-fS (VP-TOBEVP (V-hO-h{I-aN}-fVBD x)))",
+    "(S (V-kN-fVB x) (V-kN (VB y) (NP z)))",
+    "(S (V-kN-kV-fVB x y))",
+    "(S (V-lA-fVB x) (V-lI-fVB y))",
+    "(S (C-g{R-aN}-fWDT which) (C-g{C-rN}}-fWDT that))",
+    "(S (A-aN-lM-fVBN given) (R-aN-fVBN taken))",
+    "(S (A-aN-x-fVBG going) (N-fVBG doing) (N-fVBG (X y)))",
+    "(S-x (N-x-fNN re-xamine a-xb) (N-x))",
+]
+
+
+@pytest.mark.parametrize("line", FINISH)
+def test_finish_matches_the_script(line):
+    from prsr.gcg import rules, transforms
+    from prsr.gcg.engine import State
+
+    state = State(line + "\n", rules.VARIABLES, "rules", {}, None)
+    rules.finish(state)
+    assert transforms.finish_line(line + "\n") == state.text

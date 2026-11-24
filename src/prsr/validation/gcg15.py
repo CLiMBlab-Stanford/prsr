@@ -125,6 +125,7 @@ def _rules(line: str):
     """Rule counts and structural-rule disagreements for one line."""
     from collections import Counter
 
+    from prsr.gcg.bottom_up import REPLACEMENTS as BOTTOM_UP
     from prsr.gcg.structural import REPLACEMENTS
     from prsr.gcg.top_down import REPLACEMENTS as TOP_DOWN
 
@@ -141,7 +142,12 @@ def _rules(line: str):
         if outcome == "disagreed":
             disagreements.append((script, key, before.rstrip("\n"), mine, theirs))
 
-    stages(line, checked({**REPLACEMENTS, "top_down": TOP_DOWN}, report), observer)
+    scripts = {
+        **REPLACEMENTS,
+        "top_down": TOP_DOWN,
+        "bottom_up": {**REPLACEMENTS["rules"], **BOTTOM_UP},
+    }
+    stages(line, checked(scripts, report), observer)
     return counts, disagreements
 
 
@@ -155,6 +161,7 @@ def rules(paths: Paths, section: str, processes: int = 8) -> int:
     """
     from collections import Counter
 
+    from prsr.gcg.bottom_up import REPLACEMENTS as BOTTOM_UP
     from prsr.gcg.structural import REPLACEMENTS
     from prsr.gcg.top_down import REPLACEMENTS as TOP_DOWN
 
@@ -168,7 +175,8 @@ def rules(paths: Paths, section: str, processes: int = 8) -> int:
             total += len(disagreements)
             examples += disagreements[: 3 - len(examples)]
     print(f"WSJ {section}: {len(source)} lines")
-    for script, replacements in {**REPLACEMENTS, "top_down": TOP_DOWN}.items():
+    scripts = {**REPLACEMENTS, "top_down": TOP_DOWN, "bottom_up": BOTTOM_UP}
+    for script, replacements in scripts.items():
         for key in replacements:
             agreed, declined, disagreed = (
                 counts[(script, key, o)] for o in ("agreed", "declined", "disagreed")
