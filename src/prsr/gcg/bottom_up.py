@@ -30,6 +30,7 @@ import textwrap
 from prsr.gcg import rules
 from prsr.gcg.engine import Key, Marked, Replacement, State
 from prsr.gcg.top_down import _guard, _node, _only_word, _rewrite
+from prsr.gcg.trees import Category
 
 __all__ = ["REPLACEMENTS", "replacements"]
 
@@ -168,7 +169,7 @@ def _controlled_by(clause) -> str | None:
     return word[1:] if word is not None and word.startswith("*-") else None
 
 
-def _controller(send_back: bool, corrected: bool = False):
+def _controller(send_back: bool):
     """`<NP-n ...> <S [NP-SBJ [-NONE- *-n]] ...>` last: the `NP` becomes the clause's subject.
 
     The regex reads across children: it takes the last such `NP` and the
@@ -177,11 +178,6 @@ def _controller(send_back: bool, corrected: bool = False):
     only the last two children are edited here. Other cases are left to
     the regex, as is every match of the second pass, which sends the node
     back.
-
-    `corrected` (the gcg15 version in development) makes the edit wherever the regex would
-    match in the first pass: the `NP` is removed and its content becomes
-    the clause's subject, and the clause and the children between them
-    stay where they are.
     """
 
     def make(node):
@@ -207,9 +203,7 @@ def _controller(send_back: bool, corrected: bool = False):
         # the regex takes the last such `NP`, then the last clause after it
         i = max(i for i, _ in pairs)
         j = max(j for k, j in pairs if k == i)
-        if not corrected and (
-            j != i + 1 or j != len(children) - 1 or len(children[j].children) < 2
-        ):
+        if j != i + 1 or j != len(children) - 1 or len(children[j].children) < 2:
             return None
         np, clause = children[i], children[j]
         index = _INDEXED_NP.fullmatch(np.label)[1]
@@ -220,9 +214,7 @@ def _controller(send_back: bool, corrected: bool = False):
             "]",
             None,
         )
-        return _rewrite(
-            node, node.label, [*children[:i], *children[i + 1 : j], new, *children[j + 1 :]]
-        )
+        return _rewrite(node, node.label, [*children[:i], new])
 
     return make
 
@@ -490,10 +482,70 @@ _SECOND_RULES = [
 REPLACEMENTS.update({key: _rule(make) for key, make in zip(_SECOND, _SECOND_RULES, strict=True)})
 
 
+# Rules of the development version, on parsed categories.
+
+
+def _index(category: Category) -> str | None:
+    """The coindexation `n` of a category with features `-n` only, as in `NP-2`."""
+    if len(category.features) == 1:
+        feature = category.features[0]
+        if not feature.op and isinstance(feature.arg, str) and feature.arg.isdigit():
+            return feature.arg
+    return None
+
+
+def _subject_trace(clause) -> str | None:
+    """For a clause `S...` whose first child is `[NP-SBJ [-NONE- *-n]]`, the `n`."""
+    if not isinstance(clause, Marked) or clause.open != "<" or not clause.children:
+        return None
+    if not Category.parse(clause.label).base.startswith("S"):
+        return None
+    subject = clause.children[0]
+    if not isinstance(subject, Marked) or len(subject.children) != 1:
+        return None
+    category = Category.parse(subject.label)
+    if category.base != "NP" or [(f.op, f.arg) for f in category.features] != [("", "SBJ")]:
+        return None
+    trace = subject.children[0]
+    word = _only_word(trace) if _node(trace, "-NONE-") else None
+    if word is None or not word.startswith("*-") or not word[2:].isdigit():
+        return None
+    return word[2:]
+
+
+def _controller_development(node):
+    """The controller `NP-n` becomes the subject of a later clause `S [NP-SBJ [-NONE- *-n]]`.
+
+    As in version 1, the last such `NP` and the last such clause after it
+    are taken; the `NP` is removed, its content becomes the clause's
+    subject `NP-SBJ-n`, and the children between them stay where they are.
+    """
+    children = node.children
+    pairs = []  # words among the children are not candidates
+    for i, np in enumerate(children):
+        if not isinstance(np, Marked) or np.open != "<" or not np.children:
+            continue
+        category = Category.parse(np.label)
+        n = _index(category) if category.base == "NP" else None
+        if n is None:
+            continue
+        pairs += [(i, j) for j in range(i + 1, len(children)) if _subject_trace(children[j]) == n]
+    if not pairs:
+        return False
+    i = max(i for i, _ in pairs)
+    j = max(j for k, j in pairs if k == i)
+    np, clause = children[i], children[j]
+    subject = Marked("[", f"NP-SBJ-{_index(Category.parse(np.label))}", np.children, "]", None)
+    new = Marked("[", clause.label, [subject, *clause.children[1:]], "]", None)
+    return _rewrite(
+        node, node.label, [*children[:i], *children[i + 1 : j], new, *children[j + 1 :]]
+    )
+
+
 def replacements(version) -> dict[Key, Replacement]:
     """The tree rules of the bottom-up passes for a gcg15 version (`prsr.gcg.GCG15_VERSION`)."""
     if version == 1:
         return REPLACEMENTS
     if version == "development":
-        return {**REPLACEMENTS, _FIRST[2]: _rule(_controller(False, corrected=True))}
+        return {**REPLACEMENTS, _FIRST[2]: _rule(_controller_development)}
     raise ValueError(f"unknown gcg15 version {version}")
