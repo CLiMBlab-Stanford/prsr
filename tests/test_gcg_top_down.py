@@ -69,3 +69,46 @@ def test_passive_rule_matches_its_regex(text):
     expected = theirs.legacy(key)
     assert result is not None
     assert (result, mine.text) == (expected, theirs.text)
+
+
+HAND = [
+    "^N-fNP <NN-fX dog> <PRT-fY [RP up]>^",
+    "^V-aN-fVP <VB-fX look> <PRT-2 [RP up]>^",
+    "^V-aN-fVP <VB-fX look> <PRT [RP up] [RP x]>^",
+    "^N-iN-fNP <NN-fX x> <PP-LOC [IN of] [NP y]>^",
+    "^V-aD-rN-fVP <NN-fX x> <WHPP-1 [IN of] [WHNP which]>^",
+    "^N-rN-fNP <NN-fX x> <WHPP-1 [IN of] [WHNP which]>^",
+    "^N-fNP <NN-fX x> <PP [IN for] [NP y]>^",
+    "^N-fNP <NN-fX x> <IN of> <NP-fY z>^",
+    "^N-fNP <IN of> <NP-fY z>^",
+    "^N-fNP <NN-fX x> <POS 's>^",
+    "^D-fNP <NN-fX x> <POS '>^",
+    "^D-fNP <NN-fX x> <POS s>^",
+    "^S-fS <NP-fX x> <VP-fY y> <. .>^",
+    "^S-fS <NP-fX x> <POS ,>^",
+    "^S-fS <NP-fX x> <, ,>^",
+    "^V-aN-fVP <`` ``> <VB-fY y>^",
+    "^S-pPc-fS <`` ``> <VB-fY y>^",
+    "^N-fNP <-LRB- -LRB-> <NN-fY y>^",
+    "^N-fNP <: :> <NN-fY y>^",
+]
+
+
+@pytest.mark.parametrize("text", HAND)
+@pytest.mark.parametrize("key", list(top_down._HAND), ids=lambda key: key[1][:40])
+def test_hand_written_rules_match_their_regexes(text, key):
+    mine = _state(text)
+    result = top_down.REPLACEMENTS[key](mine)
+    theirs = _state(text)
+    expected = theirs.legacy(key)
+    assert result is not None
+    assert (result, mine.text) == (expected, theirs.text)
+
+
+def test_hand_written_rules_fire_on_their_examples():
+    fired = set()
+    for text in HAND:
+        for key in top_down._HAND:
+            if top_down.REPLACEMENTS[key](_state(text)):
+                fired.add(key)
+    assert fired == set(top_down._HAND)

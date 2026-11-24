@@ -1174,3 +1174,244 @@ def _split_rules() -> dict[Key, Replacement]:
 
 
 REPLACEMENTS = {**REPLACEMENTS, **_split_rules()}
+
+
+# Section B rules whose split child is tested on its own children or words,
+# written by hand. Each takes the pattern's label test as a regex on the
+# current label (`_LabelSplit.label`) and tests the split child as a node.
+
+
+def _b_key(pattern: str) -> Key:
+    found = [key for key in _B if key[1] == pattern]
+    if len(found) != 1:
+        raise ValueError(f"top_down_node has no single rule {pattern!r}")
+    return found[0]
+
+
+def _word(child) -> bool:
+    return isinstance(child, str)
+
+
+def _node(child, label: str | None = None, open: str = "[") -> bool:
+    return (
+        isinstance(child, Marked)
+        and child.open == open
+        and child.close == {"[": "]", "<": ">"}[open]
+        and child.spacing is None
+        and (label is None or child.label == label)
+    )
+
+
+def _only_word(node: Marked) -> str | None:
+    """The one word below `node`, when that is all it holds."""
+    if len(node.children) == 1 and _word(node.children[0]):
+        return node.children[0]
+    return None
+
+
+def _hand_split(pattern: str, side: str, label: str, make) -> tuple[Key, Replacement]:
+    """A tree rule splitting off the first or last child of the current node.
+
+    `label` is the regex the current label must match whole, with
+    `rules.VARIABLES` interpolated. `make(groups, split, others)` gets its
+    groups, the split child, and the other children (the first a `<...>`
+    node), and returns the new label and children, or `False` when the rule
+    does not apply.
+    """
+    key = _b_key(pattern)
+    label_regex = re.compile(interpolate(label, rules.VARIABLES), re.ASCII)
+
+    @_guard
+    def rule(state: State) -> bool | None:
+        node = state.tree()
+        if node.open != "^":
+            return False
+        if node.spacing is not None:
+            return None
+        children = node.children
+        if len(children) < 2:
+            return False
+        split, others = (
+            (children[-1], children[:-1]) if side == "last" else (children[0], children[1:])
+        )
+        if not isinstance(others[0], Marked) or others[0].open != "<":
+            return False
+        if not isinstance(split, Marked) or split.open != "<" or split.close != ">":
+            return False
+        if split.spacing is not None:
+            return None
+        matched = label_regex.fullmatch(node.label)
+        if matched is None:
+            return False
+        made = make(matched.groups(""), split, list(others))
+        if made is False:
+            return False
+        node.label, node.children = made
+        state.set_tree(node, state._current)
+        return True
+
+    return key, rule
+
+
+def _angle(label: str, children) -> Marked:
+    return Marked("<", label, list(children), ">", None)
+
+
+def _particle(other: str, child: str):
+    """`... <PRT [RP w]>`: the particle becomes `P`+w over the word alone."""
+
+    def make(g, split, others):
+        if not split.label.startswith("PRT") or len(split.children) != 1:
+            return False
+        rp = split.children[0]
+        if not _node(rp, "RP"):
+            return False
+        word = _only_word(rp)
+        if word is None:
+            return False
+        return f"{g[0]}{g[1]}{g[2]}", [
+            _angle(f"{g[0]}{g[1]}-{other}P{word}-lI-fNIL", others),
+            _angle(f"P{word}-{child}-f{split.label}", [word]),
+        ]
+
+    return make
+
+
+def _of_phrase(prefix: str, other: str, child: str, keep_index: bool):
+    """`... <PP [IN of] ...>` (or WHPP): the phrase becomes an `O` argument or modifier."""
+
+    def make(g, split, others):
+        if not split.label.startswith(prefix) or not split.children:
+            return False
+        first = split.children[0]
+        if not _node(first, "IN") or _only_word(first) != "of":
+            return False
+        index = g[2] if keep_index else ""
+        kept = "" if keep_index else g[2]
+        return f"{g[0]}{g[1]}{g[2]}{g[3]}", [
+            _angle(f"{g[0]}{g[1]}{kept}-{other}O-lI-fNIL", others),
+            _angle(f"O{index}-{child}-f{split.label}", split.children),
+        ]
+
+    return make
+
+
+def _of_words(other: str, child: str):
+    """`... <IN of> <X ...>` as the last two children: they become one `O` node."""
+
+    def make(g, split, others):
+        if len(others) < 2:
+            return False
+        of = others[-1]
+        if not _node(of, "IN", "<") or _only_word(of) != "of":
+            return False
+        return f"{g[0]}{g[1]}{g[2]}{g[3]}", [
+            _angle(f"{g[0]}{g[1]}{g[2]}-{other}O-lI-fNIL", others[:-1]),
+            _angle(f"O-{child}-fNIL", [of, split]),
+        ]
+
+    return make
+
+
+def _possessive(g, split, others):
+    if split.label != "POS" or _only_word(split) not in ("'", "'s"):
+        return False
+    return f"{g[0]}{g[1]}", [
+        _angle("N-lA-fNIL", others),
+        _angle("D-aN-lI-fPOS", split.children),
+    ]
+
+
+def _punctuation(words: str, final: bool):
+    """A final or initial punctuation child becomes a modifier `X-lM-fX`."""
+    punct = re.compile(interpolate(words, rules.VARIABLES))
+
+    def make(g, split, others):
+        word = _only_word(split)
+        if word is None or punct.fullmatch(word) is None:
+            return False
+        if final and split.label.startswith("POS"):
+            return False
+        mark = _angle(f"{split.label}-lM-f{split.label}", split.children)
+        rest = _angle(f"{g[0]}{g[1]}-lI-fNIL", others)
+        return f"{g[0]}{g[1]}{g[2]}", [rest, mark] if final else [mark, rest]
+
+    return make
+
+
+_N_OF = r"(N(?!-a))([^ ]*?)(-[ir][^- \}]*)?($CODA)"
+_X_OF = r"([VIBLAGRN]-a[ND](?!-x)|N(?!-a))([^ ]*?)(-[ir][^- \}]*)?($CODA)"
+_HAND = dict(
+    [
+        _hand_split(
+            r"\^(N(?!-a))([^ ]*?)($CODA) (<.*) <(PRT)([^ ]*) \[RP ([^ ]*)\]>\^",
+            "last",
+            r"(N(?!-a))([^ ]*?)($CODA)",
+            _particle("k", "lN"),
+        ),
+        _hand_split(
+            r"\^(Q|[VIBLAGRN](?=-a[ND](?!-x))|N(?!-a))([^ ]*?)($CODA) (<.*) <(PRT)([^ ]*) \[RP ([^ ]*)\]>\^",
+            "last",
+            r"(Q|[VIBLAGRN](?=-a[ND](?!-x))|N(?!-a))([^ ]*?)($CODA)",
+            _particle("b", "lA"),
+        ),
+        _hand_split(
+            r"\^(N(?!-a))([^ ]*?)(-[ir][^- \}]*)?($CODA) (<.*) <(WHPP[^ ]* \[IN of\][^>]*)>\^",
+            "last",
+            _N_OF,
+            _of_phrase("WHPP", "k", "lN", True),
+        ),
+        _hand_split(
+            r"\^([VIBLAGRN]-a[ND](?!-x)|N(?!-a))([^ ]*?)(-[ir][^- \}]*)?($CODA) (<.*) <(WHPP[^ ]* \[IN of\][^>]*)>\^",
+            "last",
+            _X_OF,
+            _of_phrase("WHPP", "b", "lA", True),
+        ),
+        _hand_split(
+            r"\^(N(?!-a))([^ ]*?)(-[ir][^- \}]*)?($CODA) (<.*) <(PP[^ ]* \[IN of\][^>]*)>\^",
+            "last",
+            _N_OF,
+            _of_phrase("PP", "k", "lN", False),
+        ),
+        _hand_split(
+            r"\^([VIBLAGRN]-a[ND](?!-x)|N(?!-a))([^ ]*?)(-[ir][^- \}]*)?($CODA) (<.*) <(PP[^ ]* \[IN of\][^>]*)>\^",
+            "last",
+            _X_OF,
+            _of_phrase("PP", "b", "lA", False),
+        ),
+        _hand_split(
+            r"\^(N(?!-a))([^ ]*?)(-[ir][^- \}]*)?($CODA) (<.*) (<IN of> <[^>]*>)\^",
+            "last",
+            _N_OF,
+            _of_words("k", "lN"),
+        ),
+        _hand_split(
+            r"\^([VIBLAGRN]-a[ND](?!-x)|N(?!-a))([^ ]*?)(-[ir][^- \}]*)?($CODA) (<.*) (<IN of> <[^>]*>)\^",
+            "last",
+            _X_OF,
+            _of_words("b", "lA"),
+        ),
+        _hand_split(
+            r"\^(D|N(?!-a))([^ ]*) (<.*) <(POS 's?)>\^", "last", r"(D|N(?!-a))([^ ]*)", _possessive
+        ),
+        _hand_split(
+            r"\^([SQCFVIBLAGRN])([^ ]*?)($CODA) (<.*) <(?!POS)([^ ]*) ($FINAL_PUNCT)>\^",
+            "last",
+            r"([SQCFVIBLAGRN])([^ ]*?)($CODA)",
+            _punctuation("$FINAL_PUNCT", True),
+        ),
+        _hand_split(
+            r"\^([SQCFVIBLAGRN](?!-[ar])|[VIBLAGRN]-a.(?!-x)|A-aN-x|R-aN-x)((?!-[cp])[^ ]*?)($CODA) <([^ ]*) ($INIT_PUNCT)> (<.*)\^",
+            "first",
+            r"([SQCFVIBLAGRN](?!-[ar])|[VIBLAGRN]-a.(?!-x)|A-aN-x|R-aN-x)((?!-[cp])[^ ]*?)($CODA)",
+            _punctuation("$INIT_PUNCT", False),
+        ),
+        _hand_split(
+            r"\^(N(?!-[pc]))([^ ]*?)($CODA) <([^ ]*) ($INIT_PUNCT)> (<.*)\^",
+            "first",
+            r"(N(?!-[pc]))([^ ]*?)($CODA)",
+            _punctuation("$INIT_PUNCT", False),
+        ),
+    ]
+)
+REPLACEMENTS = {**REPLACEMENTS, **_HAND}
