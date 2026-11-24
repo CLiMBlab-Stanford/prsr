@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     command(
         "gcg15-rules",
-        "check the structural gcg15 rules against the regexes on one section",
+        "check the gcg15 tree rules against their regexes on one section",
         section,
         ("--processes", {"type": int, "default": 8}),
     )

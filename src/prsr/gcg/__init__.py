@@ -36,7 +36,7 @@ import re
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 
-from prsr.gcg import fixes, repairs, rules, structural, transforms
+from prsr.gcg import fixes, repairs, rules, transforms
 from prsr.gcg.engine import Key, Observer, Replacement, State
 from prsr.gcg.trees import Category, Feature, map_labels, parse, relabel
 
@@ -149,21 +149,21 @@ def stages(
 ) -> tuple[str, str, str]:
     """The line after the fixes (step 2), the annotation (step 3), and step 6, without newlines.
 
-    `replacements` maps a script name (`"fixes"`, `"rules"`, or
-    `"kill_unaries"`) to the functions used instead of that script's rules,
-    by rule key (see `prsr.gcg.engine`). It defaults to the literal guards
-    in `prsr.gcg.structural.REPLACEMENTS`; `{}` applies every original
-    regex. `observer` is called after every rule of steps 2 to 4. The last
-    element is `reannotate(line)`.
+    By default every pass runs on trees: `prsr.gcg.repairs` for the fixes,
+    then `prsr.gcg.transforms` (normalize, the bottom-up and top-down walks
+    with the tree rules of `prsr.gcg.bottom_up` and `prsr.gcg.top_down`,
+    finish). A line a pass does not reproduce (irregular spacing, the few
+    one-sentence repairs and ModelBlocks bracket mix-ups left to the
+    regexes) gets that pass from the regex scripts, the gcg15 reference.
 
-    By default the top-down pass of the annotation walks the tree
-    (`prsr.gcg.transforms.rules_top_down`) with the rules in
-    `prsr.gcg.top_down.REPLACEMENTS`. With `replacements` or `observer`
-    given, it runs as the regex script on the whole line, unless
-    `replacements` has a `"top_down"` entry, which is then used for it; a
-    `"bottom_up"` entry likewise walks the tree for the bottom-up passes
-    (`prsr.gcg.transforms.rules_bottom_up`, by default with the rules in
-    `prsr.gcg.bottom_up.REPLACEMENTS`).
+    `replacements` maps a script name (`"fixes"`, `"rules"`,
+    `"kill_unaries"`, or the walks `"top_down"` and `"bottom_up"`) to
+    functions used instead of that script's rules, by rule key (see
+    `prsr.gcg.engine`); with it, or with an `observer` (called after every
+    rule of steps 2 to 4), the regex scripts run, rule by rule. A
+    `"top_down"` or `"bottom_up"` entry walks the tree for that pass with
+    the given functions, running the regex of any rule without one. The
+    last element is `reannotate(line)`.
     """
     fixed = repairs.repair_line(line + "\n") if replacements is None and observer is None else None
     if fixed is None:
@@ -199,9 +199,7 @@ def stages(
 def _for(
     script: str, replacements: Mapping[str, Mapping[Key, Replacement]] | None
 ) -> Mapping[Key, Replacement]:
-    if replacements is None:
-        replacements = structural.REPLACEMENTS
-    return replacements.get(script, {})
+    return {} if replacements is None else replacements.get(script, {})
 
 
 def move_operators(line: str) -> str:

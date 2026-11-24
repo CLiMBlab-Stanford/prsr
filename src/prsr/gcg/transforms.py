@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
-from prsr.gcg import bottom_up, rules, structural, top_down
+from prsr.gcg import bottom_up, rules, top_down
 from prsr.gcg.engine import CURRENT, Key, Marked, Observer, Replacement, State, read
 from prsr.gcg.engine import write as write_marked
 from prsr.gcg.perl import PerlString, interpolate
@@ -278,16 +278,18 @@ def _top_down(text: str, replacements, observer, strict: bool = False) -> str:
                 seen.append(_rest(path)[len(near) :])
             return seen[0]
 
-        state = top_down.NodeState(
-            current,
-            near,
-            far,
-            replacements,
-            observer,
-            after=lambda path=path: _after(path),
-            rest=lambda path=path, near=near: _rest(path)[len(near) :],
-        )
-        state.strict = strict
+        if strict:
+            state = top_down.TreeState(current, near, replacements, lambda path=path: _after(path))
+        else:
+            state = top_down.NodeState(
+                current,
+                near,
+                far,
+                replacements,
+                observer,
+                after=lambda path=path: _after(path),
+                rest=lambda path=path, near=near: _rest(path)[len(near) :],
+            )
         try:
             top_down.run_node(state)
             node = state.tree()
@@ -434,14 +436,14 @@ def rules_bottom_up(
     `[...]` and the node is marked visited, as the script does. If a rule
     leaves brackets of different kinds paired, which one rule of the first
     pass can, or the walk meets another state it does not reproduce, the
-    regex pass runs on the whole line instead. `replacements` (by default
-    the guards in `prsr.gcg.structural.REPLACEMENTS["rules"]` and the tree
-    rules in `prsr.gcg.bottom_up.REPLACEMENTS`) and
+    regex pass runs on the whole line instead. By default only the tree
+    rules of `prsr.gcg.bottom_up.REPLACEMENTS` run, and a case they leave
+    to the regex sends the line to the regex pass; `replacements` and
     `observer` are as for `rules_top_down`.
     """
     strict = replacements is None and observer is None
     if replacements is None:
-        replacements = {**structural.REPLACEMENTS["rules"], **bottom_up.REPLACEMENTS}
+        replacements = bottom_up.REPLACEMENTS
     far = _FAR_BOTTOM_UP.get(node_rules)
     if far is None:
         far = _FAR_BOTTOM_UP[node_rules] = top_down.far_keys(node_rules)
@@ -483,16 +485,18 @@ def _bottom_up(text: str, node_rules, replacements, observer, far_keys, strict=F
                 seen.append(_rest(path)[len(near) :])
             return seen[0]
 
-        state = top_down.NodeState(
-            node,
-            near,
-            far,
-            replacements,
-            observer,
-            far_keys,
-            rest=lambda near=near: _rest(path)[len(near) :],
-        )
-        state.strict = strict
+        if strict:
+            state = top_down.TreeState(node, near, replacements)
+        else:
+            state = top_down.NodeState(
+                node,
+                near,
+                far,
+                replacements,
+                observer,
+                far_keys,
+                rest=lambda near=near: _rest(path)[len(near) :],
+            )
         try:
             node_rules(state)
             new = state.tree()

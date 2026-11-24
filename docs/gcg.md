@@ -35,26 +35,27 @@ these types. The module is provisional and may change in a minor release.
 and at the end, as `reannotate` computes them. Its `replacements` and
 `observer` arguments, and the `prsr.gcg.engine` module they come from, let
 a rule be traced or replaced by a function. `stages(line, {})` applies only
-the original regexes. By default `stages` and `reannotate` give the same
-results faster:
+the original regexes. By default every pass runs on trees instead:
 
-- the rules of `fixes` and the bottom-up passes of `rules` are skipped,
-  returning `False`, when a string their regex must match is missing from
-  the line (`prsr.gcg.structural`);
-- the top-down pass of `rules` walks the tree
-  (`prsr.gcg.transforms.rules_top_down`), tries at each node only the rules
-  its label allows, and applies some rules as tree operations
-  (`prsr.gcg.top_down`);
+- the repairs are tree edits (`prsr.gcg.repairs`);
+- `normalize`, the two bottom-up passes, the top-down pass, and `finish`
+  of `rules` are tree transforms (`prsr.gcg.transforms`), whose walks run
+  the tree rules of `prsr.gcg.bottom_up` and `prsr.gcg.top_down` in the
+  script's order, with no regex;
 - `kill_unaries` is a transform on `prsr.trees.Tree`
   (`prsr.gcg.transforms`). It reads lines without regard to spacing, so it
   differs from ModelBlocks on one WSJ line, only in a space before `)`;
   the final output is the same. It raises `ValueError` for a line that is
   not a tree.
 
-Each of these is checked against the regexes on all of WSJ. With
-`replacements` or `observer` given, the regex scripts run instead, except
-that a `"top_down"` entry in `replacements` is used for the top-down pass.
-These modules and arguments are provisional.
+A line a pass does not reproduce gets that pass from the regex scripts,
+which stay as the gcg15 reference: lines with irregular spacing, the few
+one-sentence repairs whose patterns cross brackets, and lines where a
+ModelBlocks rule pairs brackets of different kinds (about 210 of 49,208
+WSJ lines). Each pass is checked against the regexes on all of WSJ. With
+`replacements` or `observer` given, the regex scripts run, except that a
+`"top_down"` or `"bottom_up"` entry in `replacements` walks the tree for
+that pass. These modules and arguments are provisional.
 
 `prsr.gcg.diagnostics.failures(line)` lists, for a line after
 `kill_unaries`, the nodes `fail_tree` objects to: nonterminals left with a

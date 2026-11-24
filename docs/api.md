@@ -5,8 +5,9 @@ The stable API is:
 - in `prsr`: `train`, `Grammar`, `Parser`, `Parse`, `Pcfg`, `Tree`,
   `training_tree`, `TRAIN_VERSION`, and `PARSE_VERSION`;
 - the `prsr.gcg` module, except the provisional modules `prsr.gcg.trees`,
-  `prsr.gcg.engine`, `prsr.gcg.structural`, `prsr.gcg.top_down`,
-  `prsr.gcg.transforms`, and `prsr.gcg.diagnostics`, and the `replacements` and `observer` arguments of
+  `prsr.gcg.engine`, `prsr.gcg.repairs`, `prsr.gcg.bottom_up`,
+  `prsr.gcg.top_down`, `prsr.gcg.transforms`, and `prsr.gcg.diagnostics`,
+  and the `replacements` and `observer` arguments of
   `stages` and `kill_unaries`;
 - in `prsr.leftcorner`: `compile_model`, `Compiled`, `MAX_DEPTH`, and
   `ITERATIONS`, for tools that compile a model once and keep it;

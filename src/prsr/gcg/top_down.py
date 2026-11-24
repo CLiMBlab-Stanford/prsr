@@ -33,7 +33,7 @@ from prsr.gcg import rules
 from prsr.gcg.engine import CURRENT, Key, Marked, Replacement, State, read, write
 from prsr.gcg.perl import _compile, interpolate, replacement_pieces
 
-__all__ = ["REPLACEMENTS", "Declined", "NodeState"]
+__all__ = ["REPLACEMENTS", "Declined", "NodeState", "TreeState"]
 
 _COMPILED: dict = {}
 
@@ -132,6 +132,45 @@ class NodeState(State):
         node = self.tree()
         _mark_outermost(node)
         self.set_tree(node, self._current)
+
+
+class TreeState:
+    """The current node of a strict walk: only tree rules run, and no text is kept.
+
+    `end` is the closing brackets after the node up to the first space, as
+    in `NodeState`; `after` gives the items after the node in line order.
+    `sub` runs the tree rule for a rule key, or raises `Declined` when there
+    is none or it leaves the case to the regex.
+    """
+
+    strict = True
+    observer = None
+    extended = False
+
+    def __init__(self, node: Marked, end: str, replacements, after=None):
+        self._tree = node
+        self._current = CURRENT["rules"]
+        self._end = end
+        self.replacements = replacements
+        self.after = after
+        self.rest = None
+
+    def tree(self) -> Marked:
+        return self._tree
+
+    def set_tree(self, tree, current=None) -> None:
+        self._tree = tree
+
+    def sub(self, pattern: str, replacement: str, g: bool = False) -> bool:
+        key = ("sub", pattern, replacement, g)
+        found = self.replacements.get(key)
+        result = None if found is None else found(self)
+        if result is None:
+            raise Declined(key)
+        return result
+
+    def mark_children(self) -> None:
+        _mark_outermost(self._tree)
 
 
 def _mark_outermost(node: Marked) -> None:
@@ -454,28 +493,6 @@ def _required(pattern: str) -> tuple[str, ...]:
     return tuple(sorted({f for f in found if len(f) >= 2 and f != "^"}, key=len, reverse=True))
 
 
-def _guarded(guard: re.Pattern[str], spaces: int) -> Replacement:
-    """A replacement that returns `False` when `guard` cannot match, and otherwise leaves the rule to its regex."""
-    seen: dict[str, bool] = {}
-
-    def rule(state: State) -> bool | None:
-        text = state.text
-        if not text.startswith("^"):
-            return False if "^" not in text else None
-        end = -1
-        for _ in range(spaces + 1):
-            end = text.find(" ", end + 1)
-            if end < 0:
-                break
-        head = text if end < 0 else text[:end]
-        found = seen.get(head)
-        if found is None:
-            found = seen[head] = guard.match(head) is not None
-        return None if found else False
-
-    return rule
-
-
 def _rule_keys(function=None) -> list[Key]:
     """The keys of the rules `function` applies (by default `prsr.gcg.rules.top_down_node`)."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(function or rules.top_down_node)))
@@ -584,32 +601,6 @@ _NEAR = {
         False,
     ),
 }
-
-
-def _checking(guard: Replacement | None, required: tuple[str, ...]) -> Replacement:
-    """`guard`, after a test that the strings in `required` occur in the text."""
-
-    def rule(state: State) -> bool | None:
-        text = state.text
-        for literal in required:
-            if literal not in text:
-                return False
-        return guard(state) if guard is not None else None
-
-    return rule
-
-
-def _guards() -> dict[Key, Replacement]:
-    found = {}
-    for key in _rule_keys():
-        found_guard = _label_guard(key[1])
-        guard = _guarded(*found_guard) if found_guard is not None else None
-        required = _required(key[1])
-        if required:
-            found[key] = _checking(guard, required)
-        elif guard is not None:
-            found[key] = guard
-    return found
 
 
 _FAR_KEYS = frozenset(key for key in _rule_keys() if key not in _NEAR and _far(key))
@@ -842,7 +833,6 @@ REPLACEMENTS: Mapping[Key, Replacement] = {
         False,
     ): _collapse_unary,
 }
-REPLACEMENTS = {**_guards(), **REPLACEMENTS}
 """The top-down rules with a tree version or a label guard, by rule key."""
 
 
@@ -929,7 +919,12 @@ _D_CANDIDATES = _candidates(_D)
 
 
 def _head(state: State) -> str | None:
-    """The text up to its first space, or `None` when there is no current node and no rule can apply."""
+    """The text of the current node up to its first space (`^LABEL`), or `None` when no node is current."""
+    if isinstance(state, TreeState):
+        node = state.tree()
+        if node.open != "^":
+            return None
+        return "^" + node.label + ("" if node.children else "^")
     text = state.text
     if not text.startswith("^"):
         return None

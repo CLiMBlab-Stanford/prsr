@@ -122,11 +122,10 @@ def states(paths: Paths, section: str, processes: int = 8) -> int:
 
 
 def _rules(line: str):
-    """Rule counts and structural-rule disagreements for one line."""
+    """Rule counts and tree-rule disagreements for one line."""
     from collections import Counter
 
     from prsr.gcg.bottom_up import REPLACEMENTS as BOTTOM_UP
-    from prsr.gcg.structural import REPLACEMENTS
     from prsr.gcg.top_down import REPLACEMENTS as TOP_DOWN
 
     counts: Counter = Counter()
@@ -142,19 +141,15 @@ def _rules(line: str):
         if outcome == "disagreed":
             disagreements.append((script, key, before.rstrip("\n"), mine, theirs))
 
-    scripts = {
-        **REPLACEMENTS,
-        "top_down": TOP_DOWN,
-        "bottom_up": {**REPLACEMENTS["rules"], **BOTTOM_UP},
-    }
+    scripts = {"top_down": TOP_DOWN, "bottom_up": BOTTOM_UP}
     stages(line, checked(scripts, report), observer)
     return counts, disagreements
 
 
 def rules(paths: Paths, section: str, processes: int = 8) -> int:
-    """Check the structural rules against the regexes on every state of one section.
+    """Check the tree rules of the walks against their regexes on every state of one section.
 
-    Prints, for each structural rule, how often it agreed with its regex,
+    Prints, for each tree rule, how often it agreed with its regex,
     declined (leaving the case to the regex), or disagreed, with up to three
     disagreements, and lists the regex rules that never fired. Returns the
     number of disagreements.
@@ -162,7 +157,6 @@ def rules(paths: Paths, section: str, processes: int = 8) -> int:
     from collections import Counter
 
     from prsr.gcg.bottom_up import REPLACEMENTS as BOTTOM_UP
-    from prsr.gcg.structural import REPLACEMENTS
     from prsr.gcg.top_down import REPLACEMENTS as TOP_DOWN
 
     source = Path(paths.gcg15 / f"wsj{section}.senttrees").read_text(encoding="utf-8").splitlines()
@@ -175,7 +169,7 @@ def rules(paths: Paths, section: str, processes: int = 8) -> int:
             total += len(disagreements)
             examples += disagreements[: 3 - len(examples)]
     print(f"WSJ {section}: {len(source)} lines")
-    scripts = {**REPLACEMENTS, "top_down": TOP_DOWN, "bottom_up": BOTTOM_UP}
+    scripts = {"top_down": TOP_DOWN, "bottom_up": BOTTOM_UP}
     for script, replacements in scripts.items():
         for key in replacements:
             agreed, declined, disagreed = (
