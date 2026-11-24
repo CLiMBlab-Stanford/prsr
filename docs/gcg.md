@@ -56,6 +56,11 @@ Each of these is checked against the regexes on all of WSJ. With
 that a `"top_down"` entry in `replacements` is used for the top-down pass.
 These modules and arguments are provisional.
 
+`prsr.gcg.diagnostics.failures(line)` lists, for a line after
+`kill_unaries`, the nodes `fail_tree` objects to: nonterminals left with a
+treebank label (no lowercase letter) below a reannotated parent. It is
+provisional.
+
 `GCG15_VERSION` increments whenever `reannotate` would give any tree a
 different result. `ARTICLE` is the line ModelBlocks writes before the trees
 of each file.

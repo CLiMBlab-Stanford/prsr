@@ -185,3 +185,82 @@ def rules(paths: Paths, section: str, processes: int = 8) -> int:
     for script, key in never:
         print(f"    {script} {key[0]} {key[1][:100]!r}")
     return total
+
+
+def _failures(line: str):
+    """Whether gcg15 gives `line` a `FAIL` tree, and the failure points after `kill_unaries`."""
+    from prsr.gcg import kill_unaries
+    from prsr.gcg.diagnostics import failures
+
+    _, annotated, final = stages(line)
+    return final.startswith("(FAIL"), failures(kill_unaries(annotated + "\n"))
+
+
+def failures(paths: Paths, sections: list[str], processes: int = 8, top: int = 40) -> int:
+    """Rank where gcg15 reannotation fails over WSJ sections.
+
+    Prints the number of `FAIL` trees and of failure points
+    (`prsr.gcg.diagnostics.failures`), then the most frequent failure
+    points by label, by parent category and label, by label and children,
+    and by all three, and the parents of failure points (the nodes where no
+    rule applied) by category, original treebank category, and children. Returns the number of trees where `FAIL` output and
+    the presence of failure points disagree, which should be 0.
+    """
+    from collections import Counter
+
+    trees = failed = disagreements = 0
+    per_tree: Counter = Counter()
+    by_label: Counter = Counter()
+    by_parent: Counter = Counter()
+    by_children: Counter = Counter()
+    by_all: Counter = Counter()
+    stuck: Counter = Counter()
+    stuck_kind: Counter = Counter()
+    for section in sections:
+        source = Path(paths.gcg15 / f"wsj{section}.senttrees").read_text(encoding="utf-8")
+        lines = [line for line in source.splitlines() if "(" in line]
+        with ProcessPoolExecutor(processes) as pool:
+            for is_fail, found in pool.map(_failures, lines, chunksize=16):
+                trees += 1
+                failed += is_fail
+                disagreements += is_fail != bool(found)
+                if found:
+                    per_tree[min(len(found), 5)] += 1
+                parents = {}
+                for failure in found:
+                    if failure.parent is not None:
+                        parents[(failure.parent, failure.siblings)] = failure
+                for failure in parents.values():
+                    stuck[
+                        (failure.parent_category, failure.original, " ".join(failure.siblings))
+                    ] += 1
+                    stuck_kind[(failure.parent_category, failure.original)] += 1
+                for failure in found:
+                    by_label[failure.label] += 1
+                    by_parent[(failure.parent_category, failure.label)] += 1
+                    by_children[(failure.label, " ".join(failure.children))] += 1
+                    by_all[
+                        (failure.parent_category, failure.label, " ".join(failure.children))
+                    ] += 1
+    points = sum(by_label.values())
+    print(f"WSJ {' '.join(sections)}: {trees} trees, {failed} FAIL ({failed / max(trees, 1):.1%}),")
+    print(
+        f"  {points} failure points, {disagreements} trees where FAIL and failure points disagree"
+    )
+    print(
+        "  failure points per failed tree: "
+        + ", ".join(f"{'5+' if n == 5 else n}: {c}" for n, c in sorted(per_tree.items()))
+    )
+    for title, counter in (
+        ("label", by_label),
+        ("parent category, label", by_parent),
+        ("label, children", by_children),
+        ("parent category, label, children", by_all),
+        ("parent (stopped node): category, treebank category", stuck_kind),
+        ("parent (stopped node): category, treebank category, children", stuck),
+    ):
+        print(f"\n  by {title}:")
+        for key, count in counter.most_common(top):
+            shown = " | ".join(str(k) for k in key) if isinstance(key, tuple) else key
+            print(f"    {count:6d} {count / max(points, 1):6.1%}  {shown}")
+    return disagreements

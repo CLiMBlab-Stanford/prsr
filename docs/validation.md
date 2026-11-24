@@ -13,14 +13,19 @@ python -m prsr.validation gcg15-reference 23
 python -m prsr.validation gcg15-compare 23
 python -m prsr.validation gcg15-states 23
 python -m prsr.validation gcg15-rules 23
+python -m prsr.validation gcg15-failures 00 01 02 --top 40
 ```
 
 `gcg15-compare` compares prsr's fixed, annotated, and final lines with the
 reference stages. `gcg15-states` checks that every intermediate line the
 gcg15 rules see reads back exactly as a `prsr.gcg.engine.Marked` tree, which
-structural rules rely on. `gcg15-rules` runs each rule in
-`prsr.gcg.structural` and the regex it replaces on every state, reports any
-disagreement, and lists the regex rules that never fire.
+structural rules rely on. `gcg15-rules` runs each guard and tree rule (in
+`prsr.gcg.structural` and `prsr.gcg.top_down`) and the regex it stands for
+on every call, reports any disagreement, and lists the regex rules that
+never fire. `gcg15-failures` ranks where reannotation fails over the given
+sections: the failure points of `prsr.gcg.diagnostics.failures` by label,
+parent, and children, and the nodes where no rule applied. It returns
+nonzero if `FAIL` output and failure points ever disagree.
 
 | Variable | Meaning |
 | --- | --- |

@@ -48,6 +48,13 @@ def main(argv: list[str] | None = None) -> int:
         section,
         ("--processes", {"type": int, "default": 8}),
     )
+    command(
+        "gcg15-failures",
+        "rank where gcg15 reannotation fails over WSJ sections",
+        ("sections", {"nargs": "+", "help": "two-digit WSJ sections"}),
+        ("--processes", {"type": int, "default": 8}),
+        ("--top", {"type": int, "default": 40}),
+    )
     command("berkeley-build", "clone the Berkeley parser and compile the Java harnesses")
     command("berkeley-prepare", "the trainer's input from the gcg15 references of WSJ 02-21")
     command(
@@ -159,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
                 gcg15.reference(where, args.section)
             elif name == "gcg15-rules":
                 return 1 if gcg15.rules(where, args.section, args.processes) else 0
+            elif name == "gcg15-failures":
+                return 1 if gcg15.failures(where, args.sections, args.processes, args.top) else 0
             elif name == "gcg15-states":
                 return 1 if gcg15.states(where, args.section, args.processes) else 0
             else:
