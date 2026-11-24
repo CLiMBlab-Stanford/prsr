@@ -33,9 +33,13 @@ from prsr.gcg import rules
 from prsr.gcg.engine import CURRENT, Key, Marked, Replacement, State, read, write
 from prsr.gcg.perl import _compile, interpolate, replacement_pieces
 
-__all__ = ["REPLACEMENTS", "NodeState"]
+__all__ = ["REPLACEMENTS", "Declined", "NodeState"]
 
 _COMPILED: dict = {}
+
+
+class Declined(Exception):
+    """A strict `NodeState` met a case no tree rule handles; `args[0]` is the rule's key."""
 
 
 class NodeState(State):
@@ -77,6 +81,10 @@ class NodeState(State):
         self._far = far
         self.extended = False
 
+    strict = False
+    """When set, a rule without a tree version, or whose tree version leaves
+    the case to the regex, raises `Declined` instead of running the regex."""
+
     def sub(self, pattern: str, replacement: str, g: bool = False) -> bool:
         if self.observer is not None:
             return super().sub(pattern, replacement, g)
@@ -86,6 +94,8 @@ class NodeState(State):
             result = found(self)
             if result is not None:
                 return result
+        if self.strict:
+            raise Declined(key)
         return self.legacy(key)
 
     def legacy(self, key: Key) -> bool:
@@ -987,6 +997,8 @@ def run_node(state: State) -> None:
             while state.sub(*key[1:]):
                 pass
     if state.observer is not None or not _adjust_brackets(state):
+        if getattr(state, "strict", False):
+            raise Declined(_C)
         while state.sub(*_C[1:]):
             pass
     while True:

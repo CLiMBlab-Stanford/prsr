@@ -73,3 +73,12 @@ def test_bottom_up_rules_fire_on_their_examples():
     # the second-pass controller rule is left to the regex whenever it applies
     missing = set(bottom_up.REPLACEMENTS) - fired - {bottom_up._SECOND[0]}
     assert not missing, [key[1] for key in missing]
+
+
+def test_bracketed_children_from_an_earlier_rule_match_no_angle_item():
+    text = "^S [NP-SBJ [-NONE- *-1]] <ADVP x> <NP [-NONE- *-1]> <VP y>^"
+    for key, rule in bottom_up.REPLACEMENTS.items():
+        mine, theirs = _state(text), _state(text)
+        result = rule(mine)
+        if result is not None:
+            assert (result, mine.text) == (theirs.legacy(key), theirs.text), key[1]

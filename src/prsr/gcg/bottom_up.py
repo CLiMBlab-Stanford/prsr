@@ -60,7 +60,9 @@ def _rule(make):
         if node.spacing is not None:
             return None
         for child in node.children:
-            if isinstance(child, Marked) and (child.open != "<" or child.spacing is not None):
+            # a `[...]` child comes from an earlier rule at this node; the
+            # rules treat it as a child that no `<...>` item matches
+            if isinstance(child, Marked) and (child.open not in "<[" or child.spacing is not None):
                 return None
         made = make(node)
         if made:
@@ -131,15 +133,21 @@ def _subject_first(node):
     children = node.children
     if any(isinstance(c, str) for c in children):
         return None
+    if not children or children[0].open != "<":
+        return False
     for i in range(len(children) - 2, 0, -1):
         child = children[i]
         if (
-            child.label.startswith("NP")
-            and len(child.children) == 1
-            and _node(child.children[0], "-NONE-")
-            and all(isinstance(w, str) for w in child.children[0].children)
-            and child.children[0].children
-            and children[i + 1].label.startswith("VP")
+            child.open == "<"
+            and children[i + 1].open == "<"
+            and (
+                child.label.startswith("NP")
+                and len(child.children) == 1
+                and _node(child.children[0], "-NONE-")
+                and all(isinstance(w, str) for w in child.children[0].children)
+                and child.children[0].children
+                and children[i + 1].label.startswith("VP")
+            )
         ):
             return _rewrite(node, node.label, [child, *children[:i], *children[i + 1 :]])
     return False
@@ -175,14 +183,16 @@ def _controller(send_back: bool):
         children = node.children
         pairs = []
         for i, np in enumerate(children):
-            if not isinstance(np, Marked) or not np.children:
+            if not isinstance(np, Marked) or np.open != "<" or not np.children:
                 continue
             found = _INDEXED_NP.fullmatch(np.label)
             if found is None:
                 continue
             for j in range(i + 1, len(children)):
-                if _controlled_by(children[j]) == found[1] and (
-                    not send_back or children[j].label.startswith("S-")
+                if (
+                    children[j].open == "<"
+                    and _controlled_by(children[j]) == found[1]
+                    and (not send_back or children[j].label.startswith("S-"))
                 ):
                     pairs.append((i, j))
         if not pairs:

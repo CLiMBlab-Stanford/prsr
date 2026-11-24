@@ -231,32 +231,29 @@ def rules_top_down(
 ) -> str:
     """`prsr.gcg.rules.top_down` on one line, walking the tree instead of the line.
 
-    The traversal is done on a `prsr.gcg.engine.Marked` tree: the node to
-    visit next is found in the tree, and that node's rules
-    (`prsr.gcg.rules.top_down_node`) run as regexes on the line from the
-    current node to the end. Several rules have lookaheads, such as
-    `(?!.*<CC)`, that read past the current node into the nodes after it,
-    and one rule rewrites the next sibling's label, so the regexes see what
-    they see in the script; only the current node and its next sibling are
-    read back into the tree. If the walk meets a state it does not
-    reproduce, the regex pass runs on the whole line instead. The result is
-    the line as `rules.top_down` leaves it.
-
-    `replacements` maps rule keys to functions used instead of those rules
-    (by default `prsr.gcg.top_down.REPLACEMENTS`), and `observer` is called
-    after each rule, as in `prsr.gcg.stages`.
+    The traversal is done on a `prsr.gcg.engine.Marked` tree, and at each
+    node the rules of `prsr.gcg.rules.top_down_node` run in its order as
+    the tree rules of `prsr.gcg.top_down.REPLACEMENTS`. By default (no
+    `replacements`, no `observer`) the walk is strict: no regex runs, and a
+    case no tree rule handles (`top_down.Declined`) or another state the
+    walk does not reproduce sends the whole line to the regex pass, the
+    reference. With `replacements` (functions by rule key) or `observer`
+    (called after each rule, as in `prsr.gcg.stages`), a rule without a
+    tree version runs as its regex on the text from the current node on.
+    The result is the line as `rules.top_down` leaves it.
     """
+    strict = replacements is None and observer is None
     if replacements is None:
         replacements = top_down.REPLACEMENTS
     try:
-        return _top_down(text, replacements, observer)
-    except _Unsupported:
+        return _top_down(text, replacements, observer, strict)
+    except (_Unsupported, top_down.Declined):
         line = PerlString(text, rules.VARIABLES)
         rules.top_down(line)
         return line.text
 
 
-def _top_down(text: str, replacements, observer) -> str:
+def _top_down(text: str, replacements, observer, strict: bool = False) -> str:
     line = PerlString(text, rules.VARIABLES)
     line.sub(r"^ *\((.*)\) *$", r"\^\1\^")
     line.sub(r"\(", r"\[", g=True)
@@ -290,6 +287,7 @@ def _top_down(text: str, replacements, observer) -> str:
             after=lambda path=path: _after(path),
             rest=lambda path=path, near=near: _rest(path)[len(near) :],
         )
+        state.strict = strict
         try:
             top_down.run_node(state)
             node = state.tree()
@@ -441,14 +439,15 @@ def rules_bottom_up(
     rules in `prsr.gcg.bottom_up.REPLACEMENTS`) and
     `observer` are as for `rules_top_down`.
     """
+    strict = replacements is None and observer is None
     if replacements is None:
         replacements = {**structural.REPLACEMENTS["rules"], **bottom_up.REPLACEMENTS}
     far = _FAR_BOTTOM_UP.get(node_rules)
     if far is None:
         far = _FAR_BOTTOM_UP[node_rules] = top_down.far_keys(node_rules)
     try:
-        return _bottom_up(text, node_rules, replacements, observer, far)
-    except _Unsupported:
+        return _bottom_up(text, node_rules, replacements, observer, far, strict)
+    except (_Unsupported, top_down.Declined):
         # tree rules need a node state; the regex pass on the line gets the rest
         plain = {k: v for k, v in replacements.items() if k not in bottom_up.REPLACEMENTS}
         line = State(text, rules.VARIABLES, "rules", plain, observer)
@@ -456,7 +455,7 @@ def rules_bottom_up(
         return line.text
 
 
-def _bottom_up(text: str, node_rules, replacements, observer, far_keys) -> str:
+def _bottom_up(text: str, node_rules, replacements, observer, far_keys, strict=False) -> str:
     body = text.rstrip("\n")
     end = text[len(body) :]
     if re.search(r"[^\S ]|[\^<>\[\]]", body):
@@ -493,6 +492,7 @@ def _bottom_up(text: str, node_rules, replacements, observer, far_keys) -> str:
             far_keys,
             rest=lambda near=near: _rest(path)[len(near) :],
         )
+        state.strict = strict
         try:
             node_rules(state)
             new = state.tree()
