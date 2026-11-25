@@ -41,6 +41,9 @@ class _Unsupported(Exception):
     """A case left to the regex script."""
 
 
+_SPACING = [True]  # whether a repair that adds spaces is left to the script (`repair_line`)
+
+
 def _calls():
     """The `sub` and `search` calls of `fixes.fix` in source order, skipping `if False:` code."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(fixes.fix)))
@@ -182,7 +185,7 @@ class _Literal:
         changed = False
         while i < len(tokens):
             if (self.g or not changed) and self._matches(tokens, i):
-                if self.spacing:
+                if self.spacing and _SPACING[0]:
                     raise _Unsupported
                 out.extend(self._replace(tokens[i : i + len(self.old)]))
                 i += len(self.old)
@@ -1216,8 +1219,13 @@ def repair(root: Marked) -> Marked:
     return _passive_by(root)
 
 
-def repair_line(text: str) -> str | None:
-    """`prsr.gcg.fixes.fix` on one line, or `None` to leave the line to the script."""
+def repair_line(text: str, spacing: bool = True) -> str | None:
+    """`prsr.gcg.fixes.fix` on one line, or `None` to leave the line to the script.
+
+    With `spacing` (gcg15 version 1), a repair that adds spaces leaves the
+    line to the script, which keeps them; without it, the repair is applied
+    to the tree and the spaces are dropped.
+    """
     body = text.rstrip("\n")
     if not body.startswith("(") or re.search(r"[^\S ]|  | \)|\( |[\[\]<>{}^]", body):
         return None
@@ -1228,9 +1236,12 @@ def repair_line(text: str) -> str | None:
     if root.spacing is not None or _spaced(root):
         return None
     try:
+        _SPACING[0] = spacing
         root = repair(root)
     except _Unsupported:
         return None
+    finally:
+        _SPACING[0] = True
     return write_marked(root) + text[len(body) :]
 
 

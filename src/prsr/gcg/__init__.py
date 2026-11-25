@@ -183,7 +183,9 @@ def stages(
     `GCG15_VERSION`). Version 1 reproduces ModelBlocks exactly on WSJ. The
     development version also fixes the bottom-up rule that makes a
     controller `NP-n` the subject of a clause `S [NP-SBJ [-NONE- *-n]]`
-    when other children lie between or after them. Versions other than 1
+    when other children lie between or after them, and drops the extra
+    spaces a few repairs add, which leave those trees as `FAIL` trees in
+    version 1 (the repaired line is written single-spaced). Versions other than 1
     need `replacements` and `observer` to be `None`. Raises `ValueError`
     for an unknown version.
     """
@@ -191,11 +193,17 @@ def stages(
         raise ValueError(f"unknown gcg15 version {version!r}")
     if version != 1 and (replacements is not None or observer is not None):
         raise ValueError("replacements and observer trace gcg15 version 1 only")
-    fixed = repairs.repair_line(line + "\n") if replacements is None and observer is None else None
+    fixed = (
+        repairs.repair_line(line + "\n", spacing=version != DEVELOPMENT)
+        if replacements is None and observer is None
+        else None
+    )
     if fixed is None:
         text = State(line + "\n", fixes.VARIABLES, "fixes", _for("fixes", replacements), observer)
         fixes.fix(text)
         fixed = text.text
+        if version == DEVELOPMENT and "(" in fixed:
+            fixed = str(parse(fixed.rstrip("\n"))) + "\n"  # drop the spaces the script adds
     text = State(fixed, rules.VARIABLES, "rules", _for("rules", replacements), observer)
     if (replacements is None and observer is None) or (replacements and "top_down" in replacements):
         if replacements is None or "bottom_up" in replacements:
