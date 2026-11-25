@@ -36,8 +36,9 @@ import re
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 
-from prsr.gcg import fixes, repairs, rules, transforms
+from prsr.gcg import fixes, repairs, rules, top_down, transforms
 from prsr.gcg.engine import Key, Observer, Replacement, State
+from prsr.gcg.engine import write as write_marked
 from prsr.gcg.trees import Category, Feature, map_labels, parse, relabel
 
 __all__ = [
@@ -193,6 +194,10 @@ def stages(
         raise ValueError(f"unknown gcg15 version {version!r}")
     if version != 1 and (replacements is not None or observer is not None):
         raise ValueError("replacements and observer trace gcg15 version 1 only")
+    if replacements is None and observer is None:
+        found = _tree_stages(line, version)
+        if found is not None:
+            return found
     fixed = (
         repairs.repair_line(line + "\n", spacing=version != DEVELOPMENT)
         if replacements is None and observer is None
@@ -228,6 +233,42 @@ def stages(
     annotated = text.text
     final = move_operators(fail_tree(kill_unaries(annotated, replacements, observer)))
     return fixed.rstrip("\n"), annotated.rstrip("\n"), final.rstrip("\n")
+
+
+def _tree_stages(line: str, version) -> tuple[str, str, str] | None:
+    """`stages` with every pass on one tree, read once; `None` if a pass leaves the line to a script."""
+    root = repairs.repair_tree(line, spacing=version != DEVELOPMENT)
+    if root is None:
+        return None
+    fixed = write_marked(root)
+    try:
+        transforms.normalize_marked(root)
+        for node_rules in (rules.bottom_up_first, rules.bottom_up_second):
+            root = transforms.bottom_up_tree(root, node_rules, version)
+        root = transforms.top_down_tree(root, version)
+        transforms.finish(root)
+    except (top_down.Declined, transforms._Unsupported):
+        return None
+    annotated = write_marked(root)
+    if re.search("[<>]", annotated):
+        return None  # `kill_unaries` leaves such lines to its script
+    transforms.kill_unaries_marked(root)
+    if transforms.failed(root):
+        final = fail_tree_words(transforms.fail_words(root))
+    else:
+        final = write_marked(transforms.relabel_marked(root, _move_operators))
+    return fixed, annotated, final
+
+
+def fail_tree_words(words: list[str]) -> str:
+    """The right-branching `FAIL` tree over `words` that `fail_tree` writes, without a newline."""
+
+    def build(words: list[str]) -> str:
+        if len(words) == 1:
+            return f"(FAIL {words[0]})"
+        return f"(FAIL {build(words[:1])} {build(words[1:])})"
+
+    return build(words)
 
 
 def _for(

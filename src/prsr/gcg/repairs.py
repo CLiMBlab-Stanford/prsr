@@ -34,7 +34,7 @@ from prsr.gcg import fixes
 from prsr.gcg.engine import CURRENT, Marked, read
 from prsr.gcg.engine import write as write_marked
 
-__all__ = ["repair_line"]
+__all__ = ["repair_line", "repair_tree"]
 
 
 class _Unsupported(Exception):
@@ -152,6 +152,7 @@ class _Literal:
         text = _ESCAPED.sub(r"\1", pattern.replace(" *", " "))
         self.open_start = not text.startswith((" ", "(", ")"))
         self.open_end = not text.endswith((" ", "(", ")"))
+        self._required = self.required()
 
     def _matches(self, tokens: list[str], i: int) -> bool:
         old = self.old
@@ -176,10 +177,24 @@ class _Literal:
                 return False
         return True
 
-    def apply(self, root: Marked) -> Marked:
+    def required(self) -> set[str]:
+        """The tokens the line must contain exactly for the patch to match."""
+        found = set()
+        for k, token in enumerate(self.old or ()):
+            if token in "()":
+                continue
+            if (k == 0 and self.open_start) or (k == len(self.old) - 1 and self.open_end):
+                continue
+            found.add(token)
+        return found
+
+    def apply(self, root: Marked, tokens: list[str] | None = None, present=None) -> Marked:
+        """The patch on `root`; `tokens` and `present` (their set) may give `root` flattened."""
         if self.old is None:
             return root
-        tokens = _flatten(root, [])
+        if present is not None and not self._required <= present:
+            return root
+        tokens = _flatten(root, []) if tokens is None else tokens
         out: list[str] = []
         i = 0
         changed = False
@@ -638,19 +653,18 @@ class _Pass:
         return opening + " ".join([node.label, *parts]) + closing
 
 
-def _required_word(pattern: str) -> str:
-    """The longest run of letters in `pattern` outside a character class, which a match must contain."""
-    plain = re.sub(r"\[[^\]]*\]|\(\?[=!].*?\)|\\.", " ", pattern)
-    words = re.findall(r"[A-Za-z']{3,}", plain)
-    return max(words, key=len) if words else ""
+def _required_words(pattern: str) -> list[str]:
+    """Runs of letters in `pattern` outside character classes and lookarounds; a match contains them."""
+    plain = re.sub(r"\[[^\]]*\]|\(\?[=!].*?\)|\\.|\([^()]*\|[^()]*\)", " ", pattern)
+    return re.findall(r"[A-Za-z']{3,}", plain)
 
 
 def _guard_in_pass(pattern: str):
     regex = re.compile(pattern)
-    word = _required_word(pattern)
+    words = _required_words(pattern)
 
     def rule(node, parent, index, state):
-        if word and word not in state.words:
+        if any(word not in state.words for word in words):
             return None
         if regex.search(state.text(node)):
             raise _Unsupported
@@ -709,6 +723,7 @@ def _possessive_split(node, parent, index, state):
     ):
         c[0].children.append(Marked("(", "POS", ["'s"], ")", None))
         node.children = [c[0], *c[2:]]
+        state.words += " POS 's"  # tokens the guards look for
     return None
 
 
@@ -1133,7 +1148,7 @@ def _literal_or(key, rule=None):
     if rule is not None:
         return rule
     if _is_literal(key):
-        return _Literal(key[1], key[2], key[3]).apply
+        return _Literal(key[1], key[2], key[3])
     raise ValueError(f"no tree edit for {key[1]!r}")
 
 
@@ -1209,8 +1224,18 @@ _THIRD_PASS = _Pass([_conjunct_tense("VBN", "VBD", "VBN"), _conjunct_tense("VBD"
 
 def repair(root: Marked) -> Marked:
     """`prsr.gcg.fixes.fix` on a tree; raises `_Unsupported` for a case left to the script."""
+    tokens = present = None  # the tree flattened, shared by a run of literal patches
     for step in _BEFORE:
-        root = step(root)
+        if isinstance(step, _Literal):
+            if tokens is None:
+                tokens = _flatten(root, [])
+                present = set(tokens)
+            patched = step.apply(root, tokens, present)
+            if patched is not root:
+                root, tokens = patched, None
+        else:
+            root = step(root)
+            tokens = None
     root = _FIRST_PASS.run(root)
     root = _SECOND_PASS.run(root)
     root = _after_auxiliary(_BE)(root)
@@ -1220,6 +1245,13 @@ def repair(root: Marked) -> Marked:
 
 
 def repair_line(text: str, spacing: bool = True) -> str | None:
+    """`repair_tree` written as a line, or `None` to leave the line to the script."""
+    body = text.rstrip("\n")
+    root = repair_tree(body, spacing)
+    return None if root is None else write_marked(root) + text[len(body) :]
+
+
+def repair_tree(text: str, spacing: bool = True) -> Marked | None:
     """`prsr.gcg.fixes.fix` on one line, or `None` to leave the line to the script.
 
     With `spacing` (gcg15 version 1), a repair that adds spaces leaves the
@@ -1242,7 +1274,7 @@ def repair_line(text: str, spacing: bool = True) -> str | None:
         return None
     finally:
         _SPACING[0] = True
-    return write_marked(root) + text[len(body) :]
+    return root
 
 
 def _spaced(node) -> bool:

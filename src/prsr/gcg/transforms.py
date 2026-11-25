@@ -266,6 +266,31 @@ def _top_down(text: str, replacements, observer, strict: bool = False) -> str:
         root = read(body, CURRENT["rules"])
     except ValueError as error:
         raise _Unsupported from error
+    return write_marked(_top_down_walk(root, replacements, observer, strict)) + end
+
+
+def top_down_tree(root: Marked, version=1) -> Marked:
+    """The strict top-down walk on a tree with `(` brackets, in place; returns the root.
+
+    Raises `top_down.Declined` or `_Unsupported` for a case the walk leaves
+    to the regex pass. `version` is as for `prsr.gcg.stages`; the top-down
+    rules are the same in every version so far.
+    """
+    root.open = root.close = "^"
+    for child in root.children:
+        if isinstance(child, Marked):
+            _bracket(child)
+    return _top_down_walk(root, top_down.REPLACEMENTS, None, True)
+
+
+def _bracket(node: Marked) -> None:
+    node.open, node.close = "[", "]"
+    for child in node.children:
+        if isinstance(child, Marked):
+            _bracket(child)
+
+
+def _top_down_walk(root: Marked, replacements, observer, strict: bool) -> Marked:
     path: list[tuple[Marked, int]] = []  # (parent, index) from the root down to the current node
     pending: list[list[tuple[Marked, int]]] = []  # paths to the nodes still to visit, last first
     current = root
@@ -327,7 +352,7 @@ def _top_down(text: str, replacements, observer, strict: bool = False) -> str:
         if current.close != ">" or _has_angle(current):
             raise _Unsupported
         current.open = current.close = "^"
-    return write_marked(root) + end
+    return root
 
 
 def _near(path: list[tuple[Marked, int]]) -> str:
@@ -468,6 +493,24 @@ def _bottom_up(text: str, node_rules, replacements, observer, far_keys, strict=F
         root = read(body, CURRENT["rules"])
     except ValueError as error:
         raise _Unsupported from error
+    return (
+        write_marked(_bottom_up_walk(root, node_rules, replacements, observer, far_keys, strict))
+        + end
+    )
+
+
+def bottom_up_tree(root: Marked, node_rules, version=1) -> Marked:
+    """The strict walk of one bottom-up pass on a tree with `(` brackets, in place; returns the root.
+
+    Raises `top_down.Declined` or `_Unsupported` for a case the walk leaves
+    to the regex pass.
+    """
+    return _bottom_up_walk(
+        root, node_rules, bottom_up.replacements(version), None, frozenset(), True
+    )
+
+
+def _bottom_up_walk(root: Marked, node_rules, replacements, observer, far_keys, strict) -> Marked:
     path: list[tuple[Marked, int]] = []
 
     def visit(node: Marked) -> Marked:
@@ -512,7 +555,7 @@ def _bottom_up(text: str, node_rules, replacements, observer, far_keys, strict=F
 
     root = visit(root)
     _parenthesize(root)
-    return write_marked(root) + end
+    return root
 
 
 def _close_inner(node: Marked) -> None:
@@ -814,3 +857,183 @@ def _labels_before_word(node, change) -> None:
     for child in node.children:
         if isinstance(child, Marked):
             _labels_before_word(child, change)
+
+
+# The same passes on a `Marked` tree with `(` brackets, so that the gcg15
+# pipeline reads a line once and writes it only where text is wanted.
+
+
+def normalize_marked(root: Marked) -> Marked:
+    """`normalize` on a `Marked` tree, in place."""
+    label = root.label
+    if not label.startswith(("NP", "FRAG")):
+        root.label = "S-lS-f" + label
+    elif label.startswith("FRAG"):
+        root.label = "A-aN-lS-f" + label
+    elif not label.startswith("NP-f"):
+        root.label = "N-lS-f" + label
+    for group in (_as_well_as_marked, _verb_coordination_marked):
+        _group_runs_marked(root, group)
+    _rename_marked(root)
+    return root
+
+
+def _words_under(node) -> bool:
+    return (
+        isinstance(node, Marked)
+        and all(isinstance(c, str) for c in node.children)
+        and bool(node.children)
+    )
+
+
+def _over_word(node, word: str) -> bool:
+    return _words_under(node) and node.children == [word]
+
+
+def _as_well_as_marked(children, i):
+    run = children[i : i + 3]
+    if len(run) == 3 and all(
+        _over_word(n, w) for n, w in zip(run, ("as", "well", "as"), strict=True)
+    ):
+        return i + 3, "CONJP"
+    return None
+
+
+def _verb_coordination_marked(children, i):
+    first = children[i]
+    if not _words_under(first) or not first.label.startswith("VB"):
+        return None
+    if first.label == "VB" and first.children[0].startswith("wait"):
+        return None
+    j = i + 1
+    while j + 1 < len(children) and _over_word(children[j], ",") and children[j].label == ",":
+        if not (_words_under(children[j + 1]) and children[j + 1].label.startswith("VB")):
+            break
+        j += 2
+    if j + 1 < len(children):
+        cc, verb = children[j], children[j + 1]
+        if (
+            _words_under(cc)
+            and cc.label.startswith("CC")
+            and _words_under(verb)
+            and verb.label.startswith("VB")
+        ):
+            return j + 2, first.label
+    return None
+
+
+def _group_runs_marked(node: Marked, group) -> None:
+    children = node.children
+    i = 0
+    found = []
+    while i < len(children):
+        run = group(children, i) if isinstance(children[i], Marked) else None
+        if run is None:
+            found.append(children[i])
+            i += 1
+        else:
+            end, label = run
+            found.append(Marked("(", label, children[i:end], ")", None))
+            i = end
+    node.children = found
+    for child in children:
+        if isinstance(child, Marked):
+            _group_runs_marked(child, group)
+
+
+def _rename_marked(node: Marked) -> None:
+    if node.label.startswith("CONJP"):
+        node.label = "CC" + node.label[5:]
+    if node.label.startswith("NML"):
+        node.label = "NN" + node.label[3:]
+    for child in node.children:
+        if isinstance(child, Marked):
+            _rename_marked(child)
+
+
+def kill_unaries_marked(root: Marked) -> Marked:
+    """`kill_unaries_line` on a `Marked` tree, in place: `[`, `]` become `!`, empty non-root
+    brackets are dropped, then `kill_unaries`."""
+    _bang(root)
+    _drop_empty(root)
+    _kill_marked(root, True)
+    return root
+
+
+def _bang(node: Marked) -> None:
+    node.label = node.label.replace("[", "!").replace("]", "!")
+    for i, child in enumerate(node.children):
+        if isinstance(child, str):
+            node.children[i] = child.replace("[", "!").replace("]", "!")
+        else:
+            _bang(child)
+
+
+def _drop_empty(node: Marked) -> None:
+    kept = []
+    for child in node.children:
+        if isinstance(child, Marked):
+            _drop_empty(child)
+            if not child.children:
+                continue
+        kept.append(child)
+    node.children = kept
+
+
+def _kill_marked(node: Marked, root: bool) -> bool:
+    node.children = [c for c in node.children if isinstance(c, str) or _kill_marked(c, False)]
+    if len(node.children) == 1 and isinstance(node.children[0], Marked):
+        child = node.children[0]
+        if any(isinstance(g, Marked) for g in child.children):
+            node.children = child.children
+    return root or (node.label != "-NONE-" and bool(node.children))
+
+
+def failed(root: Marked) -> bool:
+    """`fail_tree`'s test on a tree: some label without a lowercase letter has a space after it
+    before any lowercase letter (a bracket with children, or an empty one before a space)."""
+    tokens = []
+    _tokens_for_fail(root, tokens, True)
+    for i, (kind, text) in enumerate(tokens):
+        if kind == "label" and not any("a" <= c <= "z" for c in text):
+            for later_kind, later in tokens[i + 1 :]:
+                if later_kind == "space":
+                    return True
+                if any("a" <= c <= "z" for c in later):
+                    break
+    return False
+
+
+def _tokens_for_fail(node, out, last: bool) -> None:
+    out.append(("label", node.label))
+    for k, child in enumerate(node.children):
+        out.append(("space", " "))
+        if isinstance(child, str):
+            out.append(("word", child))
+        else:
+            _tokens_for_fail(child, out, k == len(node.children) - 1)
+    out.append(("close", ")"))
+
+
+def fail_words(root: Marked) -> list[str]:
+    """The words `fail_tree` keeps: each bracket's last item, when it is a word, in line order."""
+    found = []
+
+    def visit(node):
+        for k, child in enumerate(node.children):
+            if isinstance(child, str):
+                if k == len(node.children) - 1:
+                    found.append(child)
+            else:
+                visit(child)
+
+    visit(root)
+    return found
+
+
+def relabel_marked(root: Marked, change) -> Marked:
+    root.label = change(root.label)
+    for child in root.children:
+        if isinstance(child, Marked):
+            relabel_marked(child, change)
+    return root
