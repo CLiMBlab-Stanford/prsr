@@ -144,3 +144,40 @@ def test_development_version_gives_np_roots_a_nominal_category():
     line = "(NP (NNP Acme) (NNP Corp.))"
     assert reannotate(line).startswith("(FAIL")
     assert reannotate(line, version=DEVELOPMENT) == "(N-lS (A-aN-lM (N-aD Acme)) (N-aD Corp.))"
+
+
+PARENTHETICAL = (
+    "(S-1 (`` ``) (ADVP (RB Now)) (, ,) ('' '') (PRN (SINV (VP (VBZ says) (S (-NONE- *T*-1)))"
+    " (NP-SBJ (NNP Smith))) (, ,)) (`` ``) (NP-SBJ (PRP we)) (VP (VBP are) (ADJP-PRD (JJ done)))"
+    " (. .) ('' ''))"
+)
+
+
+def test_development_version_treats_inverted_parentheticals_as_uninverted():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    uninverted = PARENTHETICAL.replace(
+        "(SINV (VP (VBZ says) (S (-NONE- *T*-1))) (NP-SBJ (NNP Smith)))",
+        "(S (NP-SBJ (NNP Smith)) (VP (VBZ says) (S (-NONE- *T*-1))))",
+    )
+    assert reannotate(PARENTHETICAL).startswith("(FAIL")
+    inverted = reannotate(PARENTHETICAL, version=DEVELOPMENT)
+    expected = reannotate(uninverted, version=DEVELOPMENT).replace(
+        "(N-lA (N Smith)) (V-aN-gS (V-aN-bV says))", "(V-aN-gS (V-aN-bV says)) (N-lA (N Smith))"
+    )
+    assert inverted == expected
+
+
+def test_development_version_links_traceless_quotes_to_their_verb():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    quote = "(S (NP-SBJ (PRP We)) (VP (VBP are) (ADJP-PRD (JJ done))))"
+    traced = quote.replace("(S ", "(S-TPC-1 ", 1)
+    for frame in (
+        "(SINV (`` ``) {q} (, ,) ('' '') (VP (VBZ says){t}) (NP-SBJ (NNP Smith)) (. .))",
+        "(S (`` ``) {q} (, ,) ('' '') (NP-SBJ (NNP Smith)) (VP (VBZ says){t}) (. .))",
+    ):
+        bare = frame.format(q=quote, t="")
+        annotated = frame.format(q=traced, t=" (S (-NONE- *T*-1))")
+        assert reannotate(bare).startswith("(FAIL")
+        assert reannotate(bare, version=DEVELOPMENT) == reannotate(annotated, version=DEVELOPMENT)

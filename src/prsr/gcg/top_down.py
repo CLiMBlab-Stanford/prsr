@@ -2692,14 +2692,15 @@ REPLACEMENTS = {**REPLACEMENTS, **_HAND}
 # More first and last children, each rule a function on the node's children.
 
 
-def _internal_index(split) -> str | None | bool:
+def _internal_index(split, inverted: bool = False) -> str | None | bool:
     """For `(PRN|S(?![A-Z]))[^>]* \\[S[^>]*\\[-NONE- \\*INTERNAL\\*(-[0-9]+)`, the index, or `False`.
 
     The regex takes the last `*INTERNAL*-n` trace with a node labeled `S...`
     before it in line order.
     """
     label = split.label
-    if not (label.startswith("PRN") or (label.startswith("S") and not label[1:2].isupper())):
+    clause = label.startswith("PRN") or (label.startswith("S") and not label[1:2].isupper())
+    if not clause and not (inverted and _base(label) == "SINV"):
         return False
     seen_s = False
     found = False
@@ -2800,14 +2801,21 @@ def _expletive(node, g):
     )
 
 
-def _internal(side: str):
+def _internal(side: str, inverted: bool = False):
+    """A first or last clause with an `*INTERNAL*` trace (a parenthetical such as *he said*).
+
+    `inverted` (the development version) also takes an inverted clause
+    `SINV` (*said he*), which version 1 excludes, so that it gets the
+    structure of the uninverted one.
+    """
+
     def make(node, g):
         children = node.children
         if len(children) < 2:
             return False
         split = children[0] if side == "first" else children[-1]
         rest = children[1:] if side == "first" else children[:-1]
-        index = _internal_index(split)
+        index = _internal_index(split, inverted)
         if not index:
             return index
         moved = _angle(f"V-gS{index}-lN-f{split.label}", split.children)
@@ -5689,3 +5697,30 @@ def _expletive_sibling(state: State) -> bool | None:
 if _D[6][1:3] != (r"\^(Ne.*)\^ <([A-Z]*)-aN([^e][^>]*)>", r"\^\1\^ <\2-aNe\3>"):
     raise ValueError("the last rule of section D changed")
 REPLACEMENTS = {**REPLACEMENTS, **_FALLBACK_RULES, _D[6]: _guard(_expletive_sibling)}
+
+
+def _base(label: str) -> str:
+    from prsr.gcg.trees import Category
+
+    return Category.parse(label).base
+
+
+# Rules of the development version (`prsr.gcg.DEVELOPMENT`), by the rule they replace.
+
+_DEVELOPMENT = {}
+for _pattern, _label, _make in _FIRST_WHOLE:
+    if "INTERNAL" in _pattern:
+        _side = "first" if _pattern.endswith(r"(<.*)\^") else "last"
+        _key, _rule = _whole(_pattern, _label, _internal(_side, inverted=True))
+        _DEVELOPMENT[_key] = _rule
+if len(_DEVELOPMENT) != 3:
+    raise ValueError("the INTERNAL rules of top_down_node changed")
+
+
+def replacements(version) -> Mapping[Key, Replacement]:
+    """The tree rules of the top-down pass for a gcg15 version (`prsr.gcg.GCG15_VERSION`)."""
+    if version == 1:
+        return REPLACEMENTS
+    if version == "development":
+        return {**REPLACEMENTS, **_DEVELOPMENT}
+    raise ValueError(f"unknown gcg15 version {version}")

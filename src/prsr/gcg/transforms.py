@@ -273,14 +273,14 @@ def top_down_tree(root: Marked, version=1) -> Marked:
     """The strict top-down walk on a tree with `(` brackets, in place; returns the root.
 
     Raises `top_down.Declined` or `_Unsupported` for a case the walk leaves
-    to the regex pass. `version` is as for `prsr.gcg.stages`; the top-down
-    rules are the same in every version so far.
+    to the regex pass. `version` is as for `prsr.gcg.stages`
+    (`prsr.gcg.top_down.replacements`).
     """
     root.open = root.close = "^"
     for child in root.children:
         if isinstance(child, Marked):
             _bracket(child)
-    return _top_down_walk(root, top_down.REPLACEMENTS, None, True)
+    return _top_down_walk(root, top_down.replacements(version), None, True)
 
 
 def _bracket(node: Marked) -> None:

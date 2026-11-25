@@ -309,9 +309,7 @@ def lone_phrase(root):
     tag = category.features[-1] if category.features else None
     if category.base != "FRAG" and not (tag is not None and tag.op == "f" and tag.arg == "FRAG"):
         return None
-    phrases = [
-        c for c in root.children if not (isinstance(c, Marked) and c.label in _PUNCTUATION)
-    ]
+    phrases = [c for c in root.children if not (isinstance(c, Marked) and c.label in _PUNCTUATION)]
     if len(phrases) != 1 or not isinstance(phrases[0], Marked):
         return None
     if Category.parse(phrases[0].label).base not in _FRAGMENT_PHRASES:
@@ -1283,7 +1281,8 @@ def repair(root: Marked, development: bool = False) -> Marked:
     root = _after_auxiliary(_BE)(root)
     root = _after_auxiliary(_HAVE)(root)
     root = _THIRD_PASS.run(root)
-    return _passive_by(root)
+    root = _passive_by(root)
+    return quoted_complements(root) if development else root
 
 
 def repair_line(text: str, spacing: bool = True) -> str | None:
@@ -1328,3 +1327,88 @@ def _spaced(node) -> bool:
 def _index(parent, child) -> int:
     """The position of `child` among `parent`'s children, by identity (equal nodes may repeat)."""
     return next(i for i, c in enumerate(parent.children) if c is child)
+
+
+# Repairs of the development version that version 1 does not have.
+
+
+def _is_punctuation(node) -> bool:
+    return isinstance(node, Marked) and node.label in _PUNCTUATION
+
+
+def _base(node) -> str | None:
+    return Category.parse(node.label).base if isinstance(node, Marked) else None
+
+
+def _bare_verb(node) -> bool:
+    """A `VP` whose only child is a verb over words."""
+    if _base(node) != "VP" or len(node.children) != 1:
+        return False
+    verb = node.children[0]
+    return (
+        isinstance(verb, Marked)
+        and verb.label.startswith("VB")
+        and bool(verb.children)
+        and all(isinstance(w, str) for w in verb.children)
+    )
+
+
+def _indices(root) -> set[int]:
+    """The coindexation numbers used in a tree, in labels (`-n`) and traces (`*-n`, `*T*-n`)."""
+    found = set()
+    for node in _nodes(root):
+        for feature in Category.parse(node.label).features:
+            if not feature.op and isinstance(feature.arg, str) and feature.arg.isdigit():
+                found.add(int(feature.arg))
+        for word in node.children:
+            if isinstance(word, str):
+                matched = re.search(r"-([0-9]+)$", word)
+                if matched and word.startswith("*"):
+                    found.add(int(matched[1]))
+    return found
+
+
+def quoted_complements(root: Marked) -> Marked:
+    """A fronted quote with a bare quotative verb gets the trace the treebank usually has.
+
+    In `"..." , says Smith` or `"..." , Smith says`, a clause `S` without
+    an index, then punctuation (and in the uninverted order the subject
+    `NP-SBJ`), then a `VP` over a lone verb (with the subject `NP-SBJ`
+    right after it in the inverted order): the clause becomes `S-TPC-k`
+    and the verb gets the complement `(S (-NONE- *T*-k))`, as in the
+    annotated cases, with `k` a number the tree does not use yet.
+    """
+    for node in _nodes(root):
+        children = node.children
+        for i, clause in enumerate(children):
+            if _base(clause) != "S" or any(
+                not f.op and isinstance(f.arg, str) and f.arg.isdigit()
+                for f in Category.parse(clause.label).features
+            ):
+                continue
+            j = i + 1
+            subjects = 0
+            while j < len(children) and (
+                _is_punctuation(children[j])
+                or _base(children[j]) == "NP"
+                and "-SBJ" in children[j].label
+            ):
+                subjects += not _is_punctuation(children[j])
+                j += 1
+            if j >= len(children) or not _bare_verb(children[j]) or subjects > 1:
+                continue
+            if j == i + 1 or not any(_is_punctuation(c) for c in children[i + 1 : j]):
+                continue
+            after = children[j + 1] if j + 1 < len(children) else None
+            if subjects == 0 and not (
+                isinstance(after, Marked) and _base(after) == "NP" and "-SBJ" in after.label
+            ):
+                continue
+            k = max(_indices(root), default=0) + 1
+            clause.label = (
+                f"{clause.label}-TPC-{k}" if clause.label == "S" else f"{clause.label}-{k}"
+            )
+            children[j].children.append(
+                Marked("(", "S", [Marked("(", "-NONE-", [f"*T*-{k}"], ")", None)], ")", None)
+            )
+    return root
