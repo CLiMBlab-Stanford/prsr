@@ -33,6 +33,7 @@ import textwrap
 from prsr.gcg import fixes
 from prsr.gcg.engine import CURRENT, Marked, read
 from prsr.gcg.engine import write as write_marked
+from prsr.gcg.trees import Category
 
 __all__ = ["repair_line", "repair_tree"]
 
@@ -280,6 +281,42 @@ def _honorifics(root):
         if node.label == "NNP" and _over(node, _HONORIFICS):
             node.label = "JJ"
     return root
+
+
+def _root_s_development(root):
+    """`_root_s`, except that a root `NP...` is not wrapped.
+
+    In version 1 the wrap keeps `prsr.gcg.rules.normalize` from giving such
+    a root its own category (`N-lS-fNP`), so it becomes `S` over nominal
+    material, which no rule analyses.
+    """
+    if Category.parse(root.label).base == "NP" or lone_phrase(root) is not None:
+        return root
+    return _root_s(root)
+
+
+_PUNCTUATION = {".", ",", ":", "``", "''", "-LRB-", "-RRB-"}
+_FRAGMENT_PHRASES = {"NP", "ADJP", "ADVP", "PP", "VP"}
+
+
+def lone_phrase(root):
+    """For a root `FRAG` over one `NP`, `ADJP`, `ADVP`, `PP`, or `VP` and punctuation, that phrase.
+
+    The root is recognized by its label, `FRAG...`, or after
+    `prsr.gcg.rules.normalize` by its last feature, `-fFRAG`.
+    """
+    category = Category.parse(root.label)
+    tag = category.features[-1] if category.features else None
+    if category.base != "FRAG" and not (tag is not None and tag.op == "f" and tag.arg == "FRAG"):
+        return None
+    phrases = [
+        c for c in root.children if not (isinstance(c, Marked) and c.label in _PUNCTUATION)
+    ]
+    if len(phrases) != 1 or not isinstance(phrases[0], Marked):
+        return None
+    if Category.parse(phrases[0].label).base not in _FRAGMENT_PHRASES:
+        return None
+    return phrases[0]
 
 
 def _root_s(root):
@@ -1222,10 +1259,15 @@ _SECOND_PASS = _Pass(
 _THIRD_PASS = _Pass([_conjunct_tense("VBN", "VBD", "VBN"), _conjunct_tense("VBD", "VBN", "VBD")])
 
 
-def repair(root: Marked) -> Marked:
-    """`prsr.gcg.fixes.fix` on a tree; raises `_Unsupported` for a case left to the script."""
+def repair(root: Marked, development: bool = False) -> Marked:
+    """`prsr.gcg.fixes.fix` on a tree; raises `_Unsupported` for a case left to the script.
+
+    `development` gives the repairs of the gcg15 version in development.
+    """
     tokens = present = None  # the tree flattened, shared by a run of literal patches
     for step in _BEFORE:
+        if development and step is _root_s:
+            step = _root_s_development
         if isinstance(step, _Literal):
             if tokens is None:
                 tokens = _flatten(root, [])
@@ -1269,7 +1311,7 @@ def repair_tree(text: str, spacing: bool = True) -> Marked | None:
         return None
     try:
         _SPACING[0] = spacing
-        root = repair(root)
+        root = repair(root, development=not spacing)
     except _Unsupported:
         return None
     finally:

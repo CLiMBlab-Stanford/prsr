@@ -136,3 +136,11 @@ def test_unknown_versions_and_traced_development_are_rejected():
         stages(CONTROLLED, version=2)
     with pytest.raises(ValueError):
         stages(CONTROLLED, {}, version=DEVELOPMENT)
+
+
+def test_development_version_gives_np_roots_a_nominal_category():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(NP (NNP Acme) (NNP Corp.))"
+    assert reannotate(line).startswith("(FAIL")
+    assert reannotate(line, version=DEVELOPMENT) == "(N-lS (A-aN-lM (N-aD Acme)) (N-aD Corp.))"

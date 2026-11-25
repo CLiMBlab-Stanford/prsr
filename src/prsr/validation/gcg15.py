@@ -189,22 +189,26 @@ def rules(paths: Paths, section: str, processes: int = 8) -> int:
     return total
 
 
-def _failures(line: str):
-    """Whether gcg15 gives `line` a `FAIL` tree, and the failure points after `kill_unaries`."""
+def _failures(job):
+    """Whether gcg15 gives a line a `FAIL` tree, and the failure points after `kill_unaries`."""
     from prsr.gcg import kill_unaries
     from prsr.gcg.diagnostics import failures
 
-    _, annotated, final = stages(line)
+    line, version = job
+    _, annotated, final = stages(line, version=version)
     return final.startswith("(FAIL"), failures(kill_unaries(annotated + "\n"))
 
 
-def failures(paths: Paths, sections: list[str], processes: int = 8, top: int = 40) -> int:
+def failures(
+    paths: Paths, sections: list[str], processes: int = 8, top: int = 40, version=1
+) -> int:
     """Rank where gcg15 reannotation fails over WSJ sections.
 
     Prints the number of `FAIL` trees and of failure points
     (`prsr.gcg.diagnostics.failures`), then the most frequent failure
     points by label, by parent category and label, by label and children,
-    and by all three, and the parents of failure points (the nodes where no
+    and by all three, for gcg15 `version` (a number or `"development"`),
+    and the parents of failure points (the nodes where no
     rule applied) by category, original treebank category, and children. Returns the number of trees where `FAIL` output and
     the presence of failure points disagree, which should be 0.
     """
@@ -222,7 +226,9 @@ def failures(paths: Paths, sections: list[str], processes: int = 8, top: int = 4
         source = Path(paths.gcg15 / f"wsj{section}.senttrees").read_text(encoding="utf-8")
         lines = [line for line in source.splitlines() if "(" in line]
         with ProcessPoolExecutor(processes) as pool:
-            for is_fail, found in pool.map(_failures, lines, chunksize=16):
+            for is_fail, found in pool.map(
+                _failures, [(line, version) for line in lines], chunksize=16
+            ):
                 trees += 1
                 failed += is_fail
                 disagreements += is_fail != bool(found)

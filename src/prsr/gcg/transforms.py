@@ -1037,3 +1037,31 @@ def relabel_marked(root: Marked, change) -> Marked:
         if isinstance(child, Marked):
             relabel_marked(child, change)
     return root
+
+
+_FRAGMENT_CATEGORIES = {"NP": "N", "ADJP": "A-aN", "ADVP": "R-aN", "PP": "R-aN"}
+
+
+def fragment_root(root: Marked) -> Marked:
+    """The development version's category for a root `FRAG` over one phrase, after the bottom-up passes.
+
+    The root takes the category its lone phrase indicates: `N` for `NP`,
+    `A-aN` for `ADJP`, `R-aN` for `ADVP` and `PP`, and for `VP` the
+    `X-aN` of its `-TOBE` mark (`VP-TOBEIP` gives `I-aN`). Other roots, and
+    a `VP` without a mark, are left as they are.
+    """
+    from prsr.gcg.repairs import lone_phrase
+    from prsr.gcg.trees import Category
+
+    phrase = lone_phrase(root)
+    if phrase is None:
+        return root
+    category = Category.parse(phrase.label)
+    found = _FRAGMENT_CATEGORIES.get(category.base)
+    if category.base == "VP":
+        mark = re.search(r"-TOBE([VIBLA])P", phrase.label)
+        found = None if mark is None else f"{mark[1]}-aN"
+    if found is not None:
+        at = root.label.find("-lS-f")
+        root.label = found + root.label[at:]
+    return root

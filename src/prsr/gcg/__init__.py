@@ -245,6 +245,8 @@ def _tree_stages(line: str, version) -> tuple[str, str, str] | None:
         transforms.normalize_marked(root)
         for node_rules in (rules.bottom_up_first, rules.bottom_up_second):
             root = transforms.bottom_up_tree(root, node_rules, version)
+        if version == DEVELOPMENT:
+            transforms.fragment_root(root)
         root = transforms.top_down_tree(root, version)
         transforms.finish(root)
     except (top_down.Declined, transforms._Unsupported):
