@@ -213,3 +213,15 @@ def test_development_version_analyses_unit_ranges_in_a_qp():
     )
     assert reannotate(line).startswith("(FAIL")
     assert "(A-aN-lM (A-aN-bN to) (N-lA" in reannotate(line, version=DEVELOPMENT)
+
+
+def test_development_version_lets_verbs_take_a_bare_vp():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    bare = "(S (NP-SBJ (NNS Rules)) (VP (VBD helped) (VP (VB reduce) (NP (NNS costs)))) (. .))"
+    clause = bare.replace(
+        "(VP (VB reduce) (NP (NNS costs)))",
+        "(S (NP-SBJ (-NONE- *)) (VP (VB reduce) (NP (NNS costs))))",
+    )
+    assert reannotate(bare).startswith("(FAIL")
+    assert reannotate(bare, version=DEVELOPMENT) == reannotate(clause, version=DEVELOPMENT)

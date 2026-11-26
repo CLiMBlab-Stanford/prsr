@@ -5724,3 +5724,53 @@ def replacements(version) -> Mapping[Key, Replacement]:
     if version == "development":
         return {**REPLACEMENTS, **_DEVELOPMENT}
     raise ValueError(f"unknown gcg15 version {version}")
+
+
+def _bare_vp_complement(node, g):
+    """A verb, any adverbs, and a last `VP-TOBEBP`: the verb takes the base VP (`-b{B-aN}`).
+
+    As the auxiliary rule does for modals and `do`, the node splits into
+    the part up to the verb, `X-aN-b{B-aN}`, and the rest, `B-aN`.
+    CCGbank gives such verbs `(S\\NP)/(S[b]\\NP)`.
+    """
+    children = node.children
+    if len(children) < 2:
+        return False
+    last = children[-1]
+    if not (isinstance(last, Marked) and last.label.startswith("VP") and "-TOBEBP" in last.label):
+        return False
+    j = len(children) - 1
+    while j > 0 and _adverbs(children[j - 1]):
+        j -= 1
+    if j == 0:
+        return False
+    verb = children[j - 1]
+    if not (
+        isinstance(verb, Marked)
+        and verb.label.startswith("VB")
+        and verb.children
+        and all(isinstance(w, str) for w in verb.children)
+    ):
+        return False
+    return _rewrite(
+        node,
+        f"{g[0]}{g[1]}{g[2]}",
+        [
+            _angle(f"{g[0]}-b{{B-aN}}-lI-fNIL", children[:j]),
+            _angle(f"B-aN{g[1]}-lA-fNIL", children[j:]),
+        ],
+    )
+
+
+def _either(first, second):
+    """`first`, or `second` where `first` does not apply."""
+
+    def rule(state):
+        found = first(state)
+        return second(state) if found is False else found
+
+    return rule
+
+
+_DO_AUX_KEY, _BARE_VP = _whole(_DO_AUX, _AUX, _bare_vp_complement)
+_DEVELOPMENT[_DO_AUX_KEY] = _either(REPLACEMENTS[_DO_AUX_KEY], _BARE_VP)
