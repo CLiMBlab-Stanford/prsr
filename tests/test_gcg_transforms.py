@@ -225,3 +225,14 @@ def test_development_version_lets_verbs_take_a_bare_vp():
     )
     assert reannotate(bare).startswith("(FAIL")
     assert reannotate(bare, version=DEVELOPMENT) == reannotate(clause, version=DEVELOPMENT)
+
+
+def test_development_version_treats_other_currency_signs_as_dollars():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-SBJ (NNS Sales)) (VP (VBD rose) (PP (TO to) (NP ($ {}) (CD 5) (CD million) (-NONE- *U*)))) (. .))"
+    dollars = reannotate(line.format("$"), version=DEVELOPMENT)
+    assert reannotate(line.format("C$")).startswith("(FAIL")
+    assert reannotate(line.format("C$"), version=DEVELOPMENT) == dollars.replace(
+        "(N-aD $)", "(N-aD C$)"
+    )

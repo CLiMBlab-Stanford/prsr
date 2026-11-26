@@ -4254,6 +4254,11 @@ def _currency(child) -> bool:
     return word is not None and word.startswith(("$", "#"))
 
 
+def _currency_tagged(child) -> bool:
+    """`_currency`, or any word tagged `$` (`C$`, `US$`, `HK$`), as in the development version."""
+    return _currency(child) or (child.label == "$" and _only_word(child) is not None)
+
+
 def _unit_trace(child) -> bool:
     return child.label == "-NONE-" and child.children == ["*U*"]
 
@@ -4276,9 +4281,9 @@ def _split_qp(node, g):
     return False
 
 
-def _unit_after_amount(node, g):
+def _unit_after_amount(node, g, currency=_currency):
     children = node.children
-    if len(children) < 3 or not _currency(children[0]):
+    if len(children) < 3 or not currency(children[0]):
         return False
     for i in range(len(children) - 2, 0, -1):
         if _unit_trace(children[i]):
@@ -4290,9 +4295,9 @@ def _unit_after_amount(node, g):
     return False
 
 
-def _amount_first(node, g):
+def _amount_first(node, g, currency=_currency):
     children = node.children
-    if len(children) < 2 or not _currency(children[0]):
+    if len(children) < 2 or not currency(children[0]):
         return False
     rest = children[1:]
     if len(rest) >= 2 and _unit_trace(rest[-1]):
@@ -5774,3 +5779,12 @@ def _either(first, second):
 
 _DO_AUX_KEY, _BARE_VP = _whole(_DO_AUX, _AUX, _bare_vp_complement)
 _DEVELOPMENT[_DO_AUX_KEY] = _either(REPLACEMENTS[_DO_AUX_KEY], _BARE_VP)
+
+
+# Currency signs other than `$` and `#` (`C$`, `US$`), which the treebank tags `$`.
+for _pattern, _label, _make in _CURRENCY:
+    if _make in (_unit_after_amount, _amount_first):
+        _key, _rule = _whole(
+            _pattern, _label, lambda node, g, make=_make: make(node, g, _currency_tagged)
+        )
+        _DEVELOPMENT[_key] = _rule
