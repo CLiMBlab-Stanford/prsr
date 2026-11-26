@@ -208,6 +208,7 @@ def failures(
     (`prsr.gcg.diagnostics.failures`), then the most frequent failure
     points by label, by parent category and label, by label and children,
     and by all three, for gcg15 `version` (a number or `"development"`),
+    the stopped nodes again counted by failed trees (once per tree),
     and the parents of failure points (the nodes where no
     rule applied) by category, original treebank category, and children. Returns the number of trees where `FAIL` output and
     the presence of failure points disagree, which should be 0.
@@ -222,6 +223,8 @@ def failures(
     by_all: Counter = Counter()
     stuck: Counter = Counter()
     stuck_kind: Counter = Counter()
+    stuck_trees: Counter = Counter()  # failed trees with at least one such stopped node
+    stuck_kind_trees: Counter = Counter()
     for section in sections:
         source = Path(paths.gcg15 / f"wsj{section}.senttrees").read_text(encoding="utf-8")
         lines = [line for line in source.splitlines() if "(" in line]
@@ -238,6 +241,12 @@ def failures(
                 for failure in found:
                     if failure.parent is not None:
                         parents[(failure.parent, failure.siblings)] = failure
+                for key in {
+                    (f.parent_category, f.original, " ".join(f.siblings)) for f in parents.values()
+                }:
+                    stuck_trees[key] += 1
+                for key in {(f.parent_category, f.original) for f in parents.values()}:
+                    stuck_kind_trees[key] += 1
                 for failure in parents.values():
                     stuck[
                         (failure.parent_category, failure.original, " ".join(failure.siblings))
@@ -271,4 +280,16 @@ def failures(
         for key, count in counter.most_common(top):
             shown = " | ".join(str(k) for k in key) if isinstance(key, tuple) else key
             print(f"    {count:6d} {count / max(points, 1):6.1%}  {shown}")
+    for title, counter in (
+        ("failed trees with a stopped node of category, treebank category", stuck_kind_trees),
+        (
+            "failed trees with a stopped node of category, treebank category, children",
+            stuck_trees,
+        ),
+    ):
+        print(f"\n  {title}:")
+        for key, count in counter.most_common(top):
+            print(
+                f"    {count:6d} {count / max(failed, 1):6.1%}  {' | '.join(str(k) for k in key)}"
+            )
     return disagreements

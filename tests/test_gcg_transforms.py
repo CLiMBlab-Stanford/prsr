@@ -202,3 +202,14 @@ def test_development_version_coordinates_flat_number_phrases():
     flat = "(S (NP-SBJ (NNS Rates)) (VP (VBD rose) (NP-EXT (CD 5) (NN %) (CC or) (CD 6) (NN %))) (. .))"
     tree = reannotate(flat, version=DEVELOPMENT)
     assert "(N-cN (X-cX-dX or) (N-lC (A-aN-lM (A-aN 6)) (N-aD %)))" in tree
+
+
+def test_development_version_analyses_unit_ranges_in_a_qp():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = (
+        "(S (NP-SBJ (NNS Rates)) (VP (VBD rose) (NP-EXT (QP (CD 5) (NN %) (TO to) (CD 6) (NN %))"
+        " (-NONE- *U*))) (. .))"
+    )
+    assert reannotate(line).startswith("(FAIL")
+    assert "(A-aN-lM (A-aN-bN to) (N-lA" in reannotate(line, version=DEVELOPMENT)

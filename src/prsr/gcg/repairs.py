@@ -1449,12 +1449,13 @@ def flat_ranges(root: Marked) -> Marked:
     with `(CC and)` or `(CC or)` instead of `to` they become the
     coordination `(NP (NP X) (CC and) (NP Y))`, as in `between X and Y`.
     When the three are all of an `NP`, its children become the inner
-    parts instead. A `QP`, the treebank's own bracketing of such ranges, is
-    left as it is.
+    parts instead. Inside a `QP`, the treebank's own bracketing of such
+    ranges, only a range with a unit noun (`5 % to 6 %`) is bracketed,
+    since the rules do not analyse those.
     """
     for node in list(_nodes(root)):
-        if Category.parse(node.label).base == "QP":
-            continue  # the treebank's own range bracketing, which the rules analyse
+        _drop_unit_traces(node)
+        in_qp = Category.parse(node.label).base == "QP"
         children = node.children
         i = 0
         while i < len(children):
@@ -1471,6 +1472,9 @@ def flat_ranges(root: Marked) -> Marked:
                 i += 1
                 continue
             low, word, high = children[i:j], children[j], children[j + 1 : k]
+            if in_qp and not any(_over_label(n, u) for n in (*low, *high) for u in ("NN", "NNS")):
+                i += 1  # the treebank's own `QP` range, which the rules analyse
+                continue
             low_np, high_np = Marked("(", "NP", low, ")", None), Marked("(", "NP", high, ")", None)
             if to:  # `to Y` modifies `X`
                 parts = [low_np, Marked("(", "PP", [word, high_np], ")", None)]
@@ -1482,3 +1486,18 @@ def flat_ranges(root: Marked) -> Marked:
             children[i:k] = [Marked("(", "NP", parts, ")", None)]
             i += 1
     return root
+
+
+def _drop_unit_traces(node: Marked) -> None:
+    """A `*U*` trace beside a `QP` that already has its unit noun (`5 % to 6 %`) is dropped.
+
+    The rules read `*U*` only in currency amounts; elsewhere it leaves the
+    phrase unanalysed, and the unit it stands for is already in the `QP`.
+    """
+    children = node.children
+    has_unit_qp = any(
+        _base(c) == "QP" and any(_over_label(n, u) for n in c.children for u in ("NN", "NNS"))
+        for c in children
+    )
+    if has_unit_qp:
+        node.children = [c for c in children if not _over_label(c, "-NONE-", "*U*")]
