@@ -181,3 +181,24 @@ def test_development_version_links_traceless_quotes_to_their_verb():
         annotated = frame.format(q=traced, t=" (S (-NONE- *T*-1))")
         assert reannotate(bare).startswith("(FAIL")
         assert reannotate(bare, version=DEVELOPMENT) == reannotate(annotated, version=DEVELOPMENT)
+
+
+def test_development_version_analyses_flat_ranges_as_modified_by_to():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    flat = "(S (NP-SBJ (NNS Rates)) (VP (VBD rose) (ADVP (CD 3) (TO to) (CD 5))) (. .))"
+    bracketed = flat.replace(
+        "(ADVP (CD 3) (TO to) (CD 5))", "(ADVP (NP (NP (CD 3)) (PP (TO to) (NP (CD 5)))))"
+    )
+    assert reannotate(flat).startswith("(FAIL")
+    tree = reannotate(flat, version=DEVELOPMENT)
+    assert tree == reannotate(bracketed, version=DEVELOPMENT)
+    assert "(A-aN-lM (A-aN-bN to) (N-lA (N 5)))" in tree
+
+
+def test_development_version_coordinates_flat_number_phrases():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    flat = "(S (NP-SBJ (NNS Rates)) (VP (VBD rose) (NP-EXT (CD 5) (NN %) (CC or) (CD 6) (NN %))) (. .))"
+    tree = reannotate(flat, version=DEVELOPMENT)
+    assert "(N-cN (X-cX-dX or) (N-lC (A-aN-lM (A-aN 6)) (N-aD %)))" in tree

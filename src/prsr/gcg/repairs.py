@@ -1282,7 +1282,7 @@ def repair(root: Marked, development: bool = False) -> Marked:
     root = _after_auxiliary(_HAVE)(root)
     root = _THIRD_PASS.run(root)
     root = _passive_by(root)
-    return quoted_complements(root) if development else root
+    return flat_ranges(quoted_complements(root)) if development else root
 
 
 def repair_line(text: str, spacing: bool = True) -> str | None:
@@ -1411,4 +1411,74 @@ def quoted_complements(root: Marked) -> Marked:
             children[j].children.append(
                 Marked("(", "S", [Marked("(", "-NONE-", [f"*T*-{k}"], ")", None)], ")", None)
             )
+    return root
+
+
+def _over_label(node, label, word=None) -> bool:
+    return (
+        isinstance(node, Marked)
+        and node.label == label
+        and len(node.children) == 1
+        and isinstance(node.children[0], str)
+        and (word is None or node.children[0] == word)
+    )
+
+
+def _number_phrase(children, i) -> int:
+    """The end of a flat number phrase starting at `i` (`[$|#] CD+ [NN|NNS] [*U*]`), or `i` if none."""
+    j = i
+    if j < len(children) and (_over_label(children[j], "$") or _over_label(children[j], "#")):
+        j += 1
+    start = j
+    while j < len(children) and _over_label(children[j], "CD"):
+        j += 1
+    if j == start:
+        return i
+    if j < len(children) and (_over_label(children[j], "NN") or _over_label(children[j], "NNS")):
+        j += 1
+    if j < len(children) and _over_label(children[j], "-NONE-", "*U*"):
+        j += 1
+    return j
+
+
+def flat_ranges(root: Marked) -> Marked:
+    """Flat ranges and coordinations of number phrases are bracketed.
+
+    Within any node, a number phrase, `(TO to)`, and another number phrase
+    become `(NP (NP X) (PP (TO to) (NP Y)))`, so that `to Y` modifies `X`;
+    with `(CC and)` or `(CC or)` instead of `to` they become the
+    coordination `(NP (NP X) (CC and) (NP Y))`, as in `between X and Y`.
+    When the three are all of an `NP`, its children become the inner
+    parts instead. A `QP`, the treebank's own bracketing of such ranges, is
+    left as it is.
+    """
+    for node in list(_nodes(root)):
+        if Category.parse(node.label).base == "QP":
+            continue  # the treebank's own range bracketing, which the rules analyse
+        children = node.children
+        i = 0
+        while i < len(children):
+            j = _number_phrase(children, i)
+            if j == i or j >= len(children):
+                i += 1
+                continue
+            to = _over_label(children[j], "TO", "to")
+            conjunction = _over_label(children[j], "CC", "and") or _over_label(
+                children[j], "CC", "or"
+            )
+            k = _number_phrase(children, j + 1) if to or conjunction else j + 1
+            if k == j + 1:
+                i += 1
+                continue
+            low, word, high = children[i:j], children[j], children[j + 1 : k]
+            low_np, high_np = Marked("(", "NP", low, ")", None), Marked("(", "NP", high, ")", None)
+            if to:  # `to Y` modifies `X`
+                parts = [low_np, Marked("(", "PP", [word, high_np], ")", None)]
+            else:  # `X and Y`, `X or Y`: a coordination
+                parts = [low_np, word, high_np]
+            if i == 0 and k == len(children) and Category.parse(node.label).base == "NP":
+                node.children = parts
+                break
+            children[i:k] = [Marked("(", "NP", parts, ")", None)]
+            i += 1
     return root
