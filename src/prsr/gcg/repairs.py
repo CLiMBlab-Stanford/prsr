@@ -1444,6 +1444,25 @@ def _number_phrase(children, i) -> int:
     return j
 
 
+def _has_unit(low, high) -> bool:
+    return any(_over_label(n, u) for n in (*low, *high) for u in ("NN", "NNS"))
+
+
+def _currency(low, high) -> bool:
+    """Both number phrases start with a currency sign."""
+    return all(_over_label(n, "$") or _over_label(n, "#") for n in (low[0], high[0]))
+
+
+def _currency_range(children) -> bool:
+    """`[$|#] CD+ to [$|#] CD+` after any other words (`about`, `between`)."""
+    for i in range(len(children)):
+        j = _number_phrase(children, i)
+        if i < j < len(children) and _over_label(children[j], "TO", "to"):
+            end = _number_phrase(children, j + 1)
+            return end == len(children) and _currency(children[i:], children[j + 1 :])
+    return False
+
+
 def flat_ranges(root: Marked) -> Marked:
     """Flat ranges and coordinations of number phrases are bracketed.
 
@@ -1453,8 +1472,9 @@ def flat_ranges(root: Marked) -> Marked:
     coordination `(NP (NP X) (CC and) (NP Y))`, as in `between X and Y`.
     When the three are all of an `NP`, its children become the inner
     parts instead. Inside a `QP`, the treebank's own bracketing of such
-    ranges, only a range with a unit noun (`5 % to 6 %`) is bracketed,
-    since the rules do not analyse those.
+    ranges, only a range with a unit noun (`5 % to 6 %`), which the rules
+    do not analyse, and a `to` range of currency amounts (`$ 5 to $ 6`),
+    which they analyse as `$ [5 [to [$ 6]]]`, are bracketed.
     """
     for node in list(_nodes(root)):
         _drop_unit_traces(node)
@@ -1475,7 +1495,7 @@ def flat_ranges(root: Marked) -> Marked:
                 i += 1
                 continue
             low, word, high = children[i:j], children[j], children[j + 1 : k]
-            if in_qp and not any(_over_label(n, u) for n in (*low, *high) for u in ("NN", "NNS")):
+            if in_qp and not (to and _currency(low, high)) and not _has_unit(low, high):
                 i += 1  # the treebank's own `QP` range, which the rules analyse
                 continue
             low_np, high_np = Marked("(", "NP", low, ")", None), Marked("(", "NP", high, ")", None)
@@ -1492,14 +1512,18 @@ def flat_ranges(root: Marked) -> Marked:
 
 
 def _drop_unit_traces(node: Marked) -> None:
-    """A `*U*` trace beside a `QP` that already has its unit noun (`5 % to 6 %`) is dropped.
+    """A `*U*` trace beside a `QP` range that has its own unit (`5 % to 6 %`, `$ 5 to $ 6`) is dropped.
 
     The rules read `*U*` only in currency amounts; elsewhere it leaves the
     phrase unanalysed, and the unit it stands for is already in the `QP`.
     """
     children = node.children
     has_unit_qp = any(
-        _base(c) == "QP" and any(_over_label(n, u) for n in c.children for u in ("NN", "NNS"))
+        _base(c) == "QP"
+        and (
+            _has_unit(c.children, [])
+            or _currency_range(c.children)
+        )
         for c in children
     )
     if has_unit_qp:

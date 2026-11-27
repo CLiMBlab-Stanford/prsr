@@ -276,3 +276,14 @@ def test_development_version_reads_a_comma_between_verb_phrases_as_a_conjunction
     assert reannotate(line.format("(, ,)"), version=DEVELOPMENT) == conjoined.replace(
         "(X-cX-dX and)", "(X-cX-dX ,)"
     )
+
+
+def test_development_version_gives_currency_ranges_the_range_analysis():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-SBJ (NNS Shares)) (VP (VBD cost) {}) (. .))"
+    qp = "(NP (QP ($ $) (CD 5) (TO to) ($ $) (CD 6)) (-NONE- *U*))"
+    flat = "(NP (NP ($ $) (CD 5)) (PP (TO to) (NP ($ $) (CD 6))))"
+    result = reannotate(line.format(qp), version=DEVELOPMENT)
+    assert result == reannotate(line.format(flat), version=DEVELOPMENT)
+    assert "(A-aN-lM (A-aN-bN to) (N-lA (N-aD $) (A-aN-lM (A-aN 6))))" in result
