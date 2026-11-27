@@ -1573,15 +1573,34 @@ def bracketed_ranges(root: Marked) -> Marked:
     return root
 
 
+def _wrap_conjoining_adverbs(node: Marked) -> None:
+    """A bare `(RB then)` or `(RB not)` between a comma and a `VP` becomes an `ADVP`.
+
+    The rules read `ADVP` *then* and *not* there as conjunctions
+    (`rose , then fell`); the treebank also leaves the adverb bare.
+    """
+    children = node.children
+    for i in range(1, len(children) - 1):
+        if (
+            (_over_label(children[i], "RB", "then") or _over_label(children[i], "RB", "not"))
+            and isinstance(children[i - 1], Marked)
+            and children[i - 1].label == ","
+            and _base(children[i + 1]) == "VP"
+        ):
+            children[i] = Marked("(", "ADVP", [children[i]], ")", None)
+
+
 def asyndetic_verb_phrases(root: Marked) -> Marked:
     """In a `VP` of `VP`s split only by commas, the last comma is read as a conjunction.
 
     `rose 5 % , fell 3 %` gets the analysis of `rose 5 % and fell 3 %`, as
-    in CCGbank, where the comma takes the conjunction's category.
+    in CCGbank, where the comma takes the conjunction's category. A bare
+    *then* or *not* after a comma is first bracketed as an `ADVP`.
     """
     for node in _nodes(root):
         if _base(node) != "VP" or len(node.children) < 3:
             continue
+        _wrap_conjoining_adverbs(node)
         phrases, commas = node.children[0::2], node.children[1::2]
         if (
             len(node.children) % 2

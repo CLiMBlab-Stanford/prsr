@@ -315,3 +315,14 @@ def test_development_version_keeps_fronted_embedded_questions_declarative():
         " (VP (VB lead) (ADVP-DIR (-NONE- *T*-1)))) (. ?))"
     )
     assert "(Q-g{R-aN}" in reannotate(question, version=DEVELOPMENT)
+
+
+def test_development_version_reads_a_bare_then_after_a_comma_as_a_conjunction():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-SBJ (NNS Prices)) (VP (VP (VBD rose)) (, ,) {} (VP (VBD fell))) (. .))"
+    bare = line.format("(RB then)")
+    assert reannotate(bare).startswith("(FAIL")
+    wrapped = reannotate(line.format("(ADVP (RB then))"), version=DEVELOPMENT)
+    assert reannotate(bare, version=DEVELOPMENT) == wrapped
+    assert "(X-cX-dX then)" in wrapped
