@@ -287,3 +287,31 @@ def test_development_version_gives_currency_ranges_the_range_analysis():
     result = reannotate(line.format(qp), version=DEVELOPMENT)
     assert result == reannotate(line.format(flat), version=DEVELOPMENT)
     assert "(A-aN-lM (A-aN-bN to) (N-lA (N-aD $) (A-aN-lM (A-aN 6))))" in result
+
+
+def test_development_version_gives_bracketed_ranges_the_range_analysis():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-SBJ (NNS Rates)) (VP (VBD were) (NP-PRD {})) (. .))"
+    low, high = "(NP (CD 9) (NN %))", "(NP (CD 10) (NN %))"
+    bare = line.format(f"{low} (TO to) {high}")
+    assert reannotate(bare).startswith("(FAIL")
+    wrapped = line.format(f"{low} (PP (TO to) {high})")
+    assert reannotate(bare, version=DEVELOPMENT) == reannotate(wrapped, version=DEVELOPMENT)
+
+
+def test_development_version_keeps_fronted_embedded_questions_declarative():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    clause = "(S (NP-SBJ (NNS discoveries)) (VP (MD will) (VP (VB lead) (ADVP-DIR (-NONE- *T*-1)))))"
+    fronted = (
+        f"(S (SBAR-TPC-2 (WHADVP-1 (WRB where)) {clause}) (, ,) (NP-SBJ (NNS scientists))"
+        " (VP (VBP know) (SBAR (-NONE- *T*-2))) (. .))"
+    )
+    assert reannotate(fronted).startswith("(FAIL")
+    assert "(V-g{R-aN} (N-lA (N-aD discoveries))" in reannotate(fronted, version=DEVELOPMENT)
+    question = (
+        "(SBARQ (WHADVP-1 (WRB Where)) (SQ (MD will) (NP-SBJ (NNS discoveries))"
+        " (VP (VB lead) (ADVP-DIR (-NONE- *T*-1)))) (. ?))"
+    )
+    assert "(Q-g{R-aN}" in reannotate(question, version=DEVELOPMENT)

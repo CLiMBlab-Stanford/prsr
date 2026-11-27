@@ -5788,3 +5788,35 @@ for _pattern, _label, _make in _CURRENCY:
             _pattern, _label, lambda node, g, make=_make: make(node, g, _currency_tagged)
         )
         _DEVELOPMENT[_key] = _rule
+
+
+def _uninverted_question(rule):
+    """`rule`, but a fronted wh-phrase before a subject-first `S` leaves it a `V`, not a `Q`.
+
+    The `S` of a fronted embedded question (`where these discoveries will
+    lead, scientists can only speculate`) is declarative, `V-g{R-aN}`, as
+    in place; `Q` is for the inverted `SQ` of a direct question.
+    """
+
+    def wrapped(state):
+        found = rule(state)
+        if found:
+            node = state.tree()
+            rest = node.children[1] if len(node.children) == 2 else None
+            if (
+                isinstance(rest, Marked)
+                and rest.label.startswith("Q")
+                and len(rest.children) == 1
+                and isinstance(rest.children[0], Marked)
+                and _base(rest.children[0].label) == "S"
+            ):
+                rest.label = "V" + rest.label[1:]
+        return found
+
+    return wrapped
+
+
+for _pattern, _label, _make in _INDEXED:
+    if _pattern.startswith(r"\^(S)((?!-[cp])[^ ]*?)($CODA) <(WH"):
+        _key = _b_key(_pattern)
+        _DEVELOPMENT[_key] = _uninverted_question(REPLACEMENTS[_key])

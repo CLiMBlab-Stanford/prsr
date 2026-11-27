@@ -1285,6 +1285,7 @@ def repair(root: Marked, development: bool = False) -> Marked:
     if development:
         root = parenthetical_clauses(flat_ranges(quoted_complements(root)))
         root = asyndetic_verb_phrases(elliptical_inversions(root))
+        root = bracketed_ranges(root)
     return root
 
 
@@ -1548,6 +1549,27 @@ def parenthetical_clauses(root: Marked) -> Marked:
         if not (_base(subject) == "NP" and "-SBJ" in subject.label and _base(verb) == "VP"):
             continue
         node.children[phrases[0] : phrases[1] + 1] = [Marked("(", "S", [subject, verb], ")", None)]
+    return root
+
+
+def bracketed_ranges(root: Marked) -> Marked:
+    """In an `NP`, `(TO to)` between two `NP`s takes the second as a `PP`.
+
+    The treebank brackets some ranges as `(NP (NP X) (TO to) (NP Y))`;
+    as `(NP (NP X) (PP (TO to) (NP Y)))` they get the analysis of the
+    ranges that `flat_ranges` brackets, with `to Y` modifying `X`.
+    """
+    for node in _nodes(root):
+        if _base(node) != "NP":
+            continue
+        children = node.children
+        for i in range(len(children) - 2, 0, -1):
+            if (
+                _over_label(children[i], "TO", "to")
+                and _base(children[i - 1]) == "NP"
+                and _base(children[i + 1]) == "NP"
+            ):
+                children[i : i + 2] = [Marked("(", "PP", children[i : i + 2], ")", None)]
     return root
 
 
