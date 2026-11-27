@@ -1285,7 +1285,7 @@ def repair(root: Marked, development: bool = False) -> Marked:
     if development:
         root = parenthetical_clauses(flat_ranges(quoted_complements(root)))
         root = asyndetic_verb_phrases(elliptical_inversions(root))
-        root = topicalized_traces(bracketed_ranges(root))
+        root = vocatives(topicalized_traces(bracketed_ranges(root)))
     return root
 
 
@@ -1549,6 +1549,19 @@ def parenthetical_clauses(root: Marked) -> Marked:
         if not (_base(subject) == "NP" and "-SBJ" in subject.label and _base(verb) == "VP"):
             continue
         node.children[phrases[0] : phrases[1] + 1] = [Marked("(", "S", [subject, verb], ")", None)]
+    return root
+
+
+def vocatives(root: Marked) -> Marked:
+    """A vocative `NP-VOC` is relabelled `NP-ADV`, a modifier of its clause.
+
+    The rules have no analysis of vocatives, and read one after the verb as
+    its object (`You win , Scott`); as `NP-ADV` it gets `R-aN-lM`, a
+    sentence modifier, as in CCGbank.
+    """
+    for node in _nodes(root):
+        if node.label.startswith("NP-") and "-VOC" in node.label:
+            node.label = node.label.replace("-VOC", "-ADV", 1)
     return root
 
 

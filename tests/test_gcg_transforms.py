@@ -336,3 +336,11 @@ def test_development_version_reads_a_topicalized_phrase_with_a_star_trace_as_mov
     assert reannotate(line.format("*-1"), version=DEVELOPMENT) == reannotate(
         line.format("*T*-1"), version=DEVELOPMENT
     )
+
+
+def test_development_version_reads_a_vocative_as_a_sentence_modifier():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-SBJ (PRP You)) (VP (VBP win)) (, ,) (NP-VOC (NNP Scott)) (. .))"
+    assert "(V-aN-bN (V-aN-bN win)" in reannotate(line)
+    assert "(R-aN-lM (N Scott))" in reannotate(line, version=DEVELOPMENT)
