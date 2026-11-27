@@ -1284,7 +1284,7 @@ def repair(root: Marked, development: bool = False) -> Marked:
     root = _passive_by(root)
     if development:
         root = parenthetical_clauses(flat_ranges(quoted_complements(root)))
-        root = elliptical_inversions(root)
+        root = asyndetic_verb_phrases(elliptical_inversions(root))
     return root
 
 
@@ -1524,6 +1524,25 @@ def parenthetical_clauses(root: Marked) -> Marked:
         if not (_base(subject) == "NP" and "-SBJ" in subject.label and _base(verb) == "VP"):
             continue
         node.children[phrases[0] : phrases[1] + 1] = [Marked("(", "S", [subject, verb], ")", None)]
+    return root
+
+
+def asyndetic_verb_phrases(root: Marked) -> Marked:
+    """In a `VP` of `VP`s split only by commas, the last comma is read as a conjunction.
+
+    `rose 5 % , fell 3 %` gets the analysis of `rose 5 % and fell 3 %`, as
+    in CCGbank, where the comma takes the conjunction's category.
+    """
+    for node in _nodes(root):
+        if _base(node) != "VP" or len(node.children) < 3:
+            continue
+        phrases, commas = node.children[0::2], node.children[1::2]
+        if (
+            len(node.children) % 2
+            and all(_base(c) == "VP" for c in phrases)
+            and all(isinstance(c, Marked) and c.label == "," for c in commas)
+        ):
+            commas[-1].label = "CC"
     return root
 
 

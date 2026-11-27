@@ -265,3 +265,14 @@ def test_development_version_treats_elliptical_inversions_as_uninverted():
         "(V-aN (V-aN-b{B-aN} did)) (N-lA (D-lA (D its)) (N-aD rivals))",
     )
     assert reannotate(inverted, version=DEVELOPMENT) == swapped
+
+
+def test_development_version_reads_a_comma_between_verb_phrases_as_a_conjunction():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-SBJ (NNS Prices)) (VP (VP (VBD rose)) {} (VP (VBD fell))) (. .))"
+    assert reannotate(line.format("(, ,)")).startswith("(FAIL")
+    conjoined = reannotate(line.format("(CC and)"), version=DEVELOPMENT)
+    assert reannotate(line.format("(, ,)"), version=DEVELOPMENT) == conjoined.replace(
+        "(X-cX-dX and)", "(X-cX-dX ,)"
+    )
