@@ -1286,6 +1286,7 @@ def repair(root: Marked, development: bool = False) -> Marked:
         root = parenthetical_clauses(flat_ranges(quoted_complements(root)))
         root = asyndetic_verb_phrases(elliptical_inversions(root))
         root = vocatives(topicalized_traces(bracketed_ranges(root)))
+        root = or_more(root)
     return root
 
 
@@ -1549,6 +1550,28 @@ def parenthetical_clauses(root: Marked) -> Marked:
         if not (_base(subject) == "NP" and "-SBJ" in subject.label and _base(verb) == "VP"):
             continue
         node.children[phrases[0] : phrases[1] + 1] = [Marked("(", "S", [subject, verb], ")", None)]
+    return root
+
+
+def or_more(root: Marked) -> Marked:
+    """A `(QP (CC or) (JJR more))` after an amount becomes `(ADJP (RB or) (JJR more))`.
+
+    As in CCGbank, `$ 1 million or more` is the amount with the postmodifier
+    *more*, which *or* modifies (`A-aN-lM` over `R-aN-lM` and `A-aN`);
+    *and*, *less* and `RBR` are treated alike.
+    """
+    for node in _nodes(root):
+        for i, child in enumerate(node.children):
+            if i == 0 or _base(child) != "QP" or len(child.children) != 2:
+                continue
+            conjunction, degree = child.children
+            if (
+                (_over_label(conjunction, "CC", "or") or _over_label(conjunction, "CC", "and"))
+                and any(_over_label(degree, t, w) for t in ("JJR", "RBR") for w in ("more", "less"))
+            ):
+                conjunction.label = "RB"
+                degree.label = "JJR"
+                child.label = "ADJP" + child.label[2:]
     return root
 
 

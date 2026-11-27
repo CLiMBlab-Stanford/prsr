@@ -344,3 +344,12 @@ def test_development_version_reads_a_vocative_as_a_sentence_modifier():
     line = "(S (NP-SBJ (PRP You)) (VP (VBP win)) (, ,) (NP-VOC (NNP Scott)) (. .))"
     assert "(V-aN-bN (V-aN-bN win)" in reannotate(line)
     assert "(R-aN-lM (N Scott))" in reannotate(line, version=DEVELOPMENT)
+
+
+def test_development_version_reads_or_more_as_a_postmodifier():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-SBJ (PRP It)) (VP (VBZ costs) (NP (QP ($ $) (CD 1) (CD million)) (-NONE- *U*) (QP (CC or) (JJR more)))) (. .))"
+    assert reannotate(line).startswith("(FAIL")
+    assert "(A-aN-lM (R-aN-lM (R-aN or)) (A-aN more))" in reannotate(line, version=DEVELOPMENT)
+
