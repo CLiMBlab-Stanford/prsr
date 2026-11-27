@@ -1287,6 +1287,7 @@ def repair(root: Marked, development: bool = False) -> Marked:
         root = asyndetic_verb_phrases(elliptical_inversions(root))
         root = vocatives(topicalized_traces(bracketed_ranges(root)))
         root = prenominal_noun_phrases(or_more(root))
+        root = unlike_coordinations(list_markers(untraced_wh_adverbs(root)))
     return root
 
 
@@ -1550,6 +1551,89 @@ def parenthetical_clauses(root: Marked) -> Marked:
         if not (_base(subject) == "NP" and "-SBJ" in subject.label and _base(verb) == "VP"):
             continue
         node.children[phrases[0] : phrases[1] + 1] = [Marked("(", "S", [subject, verb], ")", None)]
+    return root
+
+
+def untraced_wh_adverbs(root: Marked) -> Marked:
+    """A question's `WHADVP` with no trace gets one, `*T*-n`, at the end of its `VP`.
+
+    The treebank traces most wh-adverbs of questions (`Why are we defined
+    *T*-1 ?`) but not all; with the trace, an untraced one gets the same
+    analysis, `R-aN-iN-lN` and `Q-g{R-aN}`.
+    """
+    used = [int(n) for t in _flatten(root, []) for n in re.findall(r"-([0-9]+)$", t)]
+    index = max(used, default=0) + 1
+    for node in _nodes(root):
+        if _base(node) != "SBARQ":
+            continue
+        children = node.children
+        for i in range(len(children) - 1):
+            wh, question = children[i], children[i + 1]
+            if not (
+                isinstance(wh, Marked)
+                and wh.label == "WHADVP"
+                and _base(question) == "SQ"
+                and isinstance(question.children[-1], Marked)
+            ):
+                continue
+            target = question.children[-1] if _base(question.children[-1]) == "VP" else question
+            trace = Marked("(", "-NONE-", [f"*T*-{index}"], ")", None)
+            target.children.append(Marked("(", "ADVP", [trace], ")", None))
+            wh.label = f"WHADVP-{index}"
+            index += 1
+    return root
+
+
+def unlike_coordinations(root: Marked) -> Marked:
+    """A `UCP` of a noun phrase and an `ADJP` or `VP` becomes a noun phrase.
+
+    A conjunction and a bare comparative at the end (`35 or older`) become
+    a postmodifier, `(ADJP (RB or) (JJR older))`, as `or_more` makes `or
+    more`. Otherwise the second conjunct is bracketed as an `NP` (`a good
+    company , and (NP growing)`), so that the `UCP` is a coordination of
+    noun phrases, as in CCGbank's `NP[conj]` over a conjunction and
+    `S[adj]\\NP`. Other `UCP`s, which the rules analyse, are left alone.
+    """
+    for node in _nodes(root):
+        if _base(node) != "UCP":
+            continue
+        children = node.children
+        shapes = (("NP", "CC"), ("NP", ",", "CC"))
+        if tuple(_base(c) for c in children[:-1]) not in shapes or _base(children[-1]) not in (
+            "ADJP",
+            "VP",
+        ):
+            continue
+        node.label = "NP" + node.label[3:]
+        last = children[-1]
+        if (
+            _base(last) == "ADJP"
+            and len(last.children) == 1
+            and isinstance(last.children[0], Marked)
+            and last.children[0].label in ("JJR", "RBR")
+        ):
+            conjunction = children.pop(-2)
+            conjunction.label = "RB"
+            last.children[0].label = "JJR"
+            last.children.insert(0, conjunction)
+        else:
+            children[-1] = Marked("(", "NP", [last], ")", None)
+    return root
+
+
+def list_markers(root: Marked) -> Marked:
+    """A list marker `(LST (LS 1) (. .))` is relabelled `ADVP`, a modifier of its clause.
+
+    The rules have no analysis of `LST`; as an `ADVP` it gets `R-aN-lM`, as
+    in CCGbank. Only a marker directly under a clause is relabelled; one
+    inside a noun phrase is left alone.
+    """
+    for node in _nodes(root):
+        if _base(node) not in ("S", "SINV", "SQ", "FRAG", "VP"):
+            continue
+        for child in node.children:
+            if _base(child) == "LST":
+                child.label = "ADVP" + child.label[3:]
     return root
 
 

@@ -365,3 +365,33 @@ def test_development_version_reads_a_noun_phrase_before_a_noun_as_its_modifier()
     )
     possessive = "(S (NP-SBJ (NP (NNP John) (POS 's)) (NN car)) (VP (VBD fell)) (. .))"
     assert reannotate(possessive, version=DEVELOPMENT) == reannotate(possessive)
+
+
+def test_development_version_traces_an_untraced_question_wh_adverb():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    question = "(SBARQ (WHADVP{}) (SQ (VBP do) (NP-SBJ (PRP you)) (VP (VB come){})) (. ?))"
+    untraced = question.format(" (WRB Why)", "")
+    traced = question.format("-1 (WRB Why)", " (ADVP (-NONE- *T*-1))")
+    assert reannotate(untraced).startswith("(FAIL")
+    assert reannotate(untraced, version=DEVELOPMENT) == reannotate(traced, version=DEVELOPMENT)
+
+
+def test_development_version_reads_a_list_marker_as_a_modifier():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (LST (LS 1) (. .)) (NP-SBJ (-NONE- *)) (VP (VB Buy) (NP (DT a) (NN car))) (. .))"
+    assert reannotate(line).startswith("(FAIL")
+    assert "(R-aN-lM (R-aN 1) (.-lM (. .)))" in reannotate(line, version=DEVELOPMENT)
+
+
+def test_development_version_gives_unlike_coordinations_the_first_conjuncts_category():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-SBJ (PRP It)) (VP (VBZ is) (UCP-PRD {})) (. .))"
+    growing = line.format("(NP (DT a) (NN company)) (, ,) (CC and) (VP (VBG growing))")
+    assert reannotate(growing).startswith("(FAIL")
+    assert "(N-cN-pPc (X-cX-dX and) (N-lC (G-aN growing)))" in reannotate(growing, version=DEVELOPMENT)
+    older = line.format("(NP (CD 35)) (CC or) (ADJP (JJR older))")
+    assert reannotate(older).startswith("(FAIL")
+    assert "(A-aN-lM (R-aN-lM (R-aN or)) (A-aN older))" in reannotate(older, version=DEVELOPMENT)
