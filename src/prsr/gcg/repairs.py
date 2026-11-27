@@ -1285,7 +1285,7 @@ def repair(root: Marked, development: bool = False) -> Marked:
     if development:
         root = parenthetical_clauses(flat_ranges(quoted_complements(root)))
         root = asyndetic_verb_phrases(elliptical_inversions(root))
-        root = bracketed_ranges(root)
+        root = topicalized_traces(bracketed_ranges(root))
     return root
 
 
@@ -1549,6 +1549,28 @@ def parenthetical_clauses(root: Marked) -> Marked:
         if not (_base(subject) == "NP" and "-SBJ" in subject.label and _base(verb) == "VP"):
             continue
         node.children[phrases[0] : phrases[1] + 1] = [Marked("(", "S", [subject, verb], ")", None)]
+    return root
+
+
+def topicalized_traces(root: Marked) -> Marked:
+    """The trace of a topicalized phrase written `*-n` is written `*T*-n`.
+
+    The treebank marks some topicalizations (`Nonsense , she said *-1`)
+    with the trace of an empty subject instead of the trace of movement,
+    and the rules find a fronted phrase's gap by its `*T*-n`.
+    """
+    for node in _nodes(root):
+        for i, child in enumerate(node.children):
+            found = isinstance(child, Marked) and re.search(r"-TPC-([0-9]+)$", child.label)
+            if not found:
+                continue
+            trace, moved = f"*-{found.group(1)}", f"*T*-{found.group(1)}"
+            for sibling in node.children[i + 1 :]:
+                if not isinstance(sibling, Marked):
+                    continue
+                for empty in _nodes(sibling):
+                    if empty.label == "-NONE-" and empty.children == [trace]:
+                        empty.children = [moved]
     return root
 
 

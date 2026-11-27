@@ -326,3 +326,13 @@ def test_development_version_reads_a_bare_then_after_a_comma_as_a_conjunction():
     wrapped = reannotate(line.format("(ADVP (RB then))"), version=DEVELOPMENT)
     assert reannotate(bare, version=DEVELOPMENT) == wrapped
     assert "(X-cX-dX then)" in wrapped
+
+
+def test_development_version_reads_a_topicalized_phrase_with_a_star_trace_as_moved():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-TPC-1 (NN Nonsense)) (, ,) (NP-SBJ (PRP she)) (VP (VBD said) (NP (-NONE- {}))) (. .))"
+    assert reannotate(line.format("*-1")).startswith("(FAIL")
+    assert reannotate(line.format("*-1"), version=DEVELOPMENT) == reannotate(
+        line.format("*T*-1"), version=DEVELOPMENT
+    )
