@@ -1284,6 +1284,7 @@ def repair(root: Marked, development: bool = False) -> Marked:
     root = _passive_by(root)
     if development:
         root = parenthetical_clauses(flat_ranges(quoted_complements(root)))
+        root = elliptical_inversions(root)
     return root
 
 
@@ -1523,4 +1524,25 @@ def parenthetical_clauses(root: Marked) -> Marked:
         if not (_base(subject) == "NP" and "-SBJ" in subject.label and _base(verb) == "VP"):
             continue
         node.children[phrases[0] : phrases[1] + 1] = [Marked("(", "S", [subject, verb], ")", None)]
+    return root
+
+
+def elliptical_inversions(root: Marked) -> Marked:
+    """An inverted clause of a `VP` then its subject (`as did its rivals`) is labelled `S`.
+
+    As an `SINV` it is read as an `S` argument and then as a question; as
+    an `S` it gets the analysis of the uninverted `as its rivals did`, with
+    the subject an argument on the right (CCGbank's `S[inv]/NP` + `NP`).
+    """
+    for node in _nodes(root):
+        if _base(node) != "SINV":
+            continue
+        phrases = [c for c in node.children if not _is_punctuation(c)]
+        if (
+            len(phrases) == 2
+            and _base(phrases[0]) == "VP"
+            and _base(phrases[1]) == "NP"
+            and "-SBJ" in phrases[1].label
+        ):
+            node.label = "S" + node.label[4:]
     return root

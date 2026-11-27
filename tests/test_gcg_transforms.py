@@ -250,3 +250,18 @@ def test_development_version_gives_flat_parentheticals_their_clause():
     assert reannotate(flat.format(inner), version=DEVELOPMENT) == reannotate(
         flat.format(f"(S {inner})"), version=DEVELOPMENT
     )
+
+
+def test_development_version_treats_elliptical_inversions_as_uninverted():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    host = "(S (NP-SBJ (NNS Prices)) (VP (VBD rose) (SBAR-ADV (IN as) {})) (. .))"
+    subject, verb = "(NP-SBJ (PRP$ its) (NNS rivals))", "(VP (VBD did) (VP (-NONE- *?*)))"
+    inverted = host.format(f"(SINV {verb} {subject})")
+    uninverted = host.format(f"(S {subject} {verb})")
+    assert reannotate(inverted).startswith("(FAIL")
+    swapped = reannotate(uninverted, version=DEVELOPMENT).replace(
+        "(N-lA (D-lA (D its)) (N-aD rivals)) (V-aN (V-aN-b{B-aN} did))",
+        "(V-aN (V-aN-b{B-aN} did)) (N-lA (D-lA (D its)) (N-aD rivals))",
+    )
+    assert reannotate(inverted, version=DEVELOPMENT) == swapped
