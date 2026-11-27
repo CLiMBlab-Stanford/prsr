@@ -353,3 +353,15 @@ def test_development_version_reads_or_more_as_a_postmodifier():
     assert reannotate(line).startswith("(FAIL")
     assert "(A-aN-lM (R-aN-lM (R-aN or)) (A-aN more))" in reannotate(line, version=DEVELOPMENT)
 
+
+def test_development_version_reads_a_noun_phrase_before_a_noun_as_its_modifier():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = "(S (NP-SBJ (NP (NP (DT the) (NNS futures)) (NNS markets))) (VP (VBD fell)) (. .))"
+    assert reannotate(line).startswith("(FAIL")
+    assert (
+        "(N-lA (N-b{N-aD} the) (N-aD-lA (A-aN-lM (A-aN futures)) (N-aD markets)))"
+        in reannotate(line, version=DEVELOPMENT)
+    )
+    possessive = "(S (NP-SBJ (NP (NNP John) (POS 's)) (NN car)) (VP (VBD fell)) (. .))"
+    assert reannotate(possessive, version=DEVELOPMENT) == reannotate(possessive)

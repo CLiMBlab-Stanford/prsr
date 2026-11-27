@@ -1286,7 +1286,7 @@ def repair(root: Marked, development: bool = False) -> Marked:
         root = parenthetical_clauses(flat_ranges(quoted_complements(root)))
         root = asyndetic_verb_phrases(elliptical_inversions(root))
         root = vocatives(topicalized_traces(bracketed_ranges(root)))
-        root = or_more(root)
+        root = prenominal_noun_phrases(or_more(root))
     return root
 
 
@@ -1550,6 +1550,39 @@ def parenthetical_clauses(root: Marked) -> Marked:
         if not (_base(subject) == "NP" and "-SBJ" in subject.label and _base(verb) == "VP"):
             continue
         node.children[phrases[0] : phrases[1] + 1] = [Marked("(", "S", [subject, verb], ")", None)]
+    return root
+
+
+_NOUNS = ("NN", "NNS", "NNP", "NNPS")
+
+
+def prenominal_noun_phrases(root: Marked) -> Marked:
+    """An `NP` directly before a noun in an `NP` is bracketed as an `ADJP` over it.
+
+    In `(NP (NP the futures) (NNS markets))` and `(NP (NP vice) (NN
+    president))` the inner `NP` modifies the noun after it; as an `ADJP`
+    it gets the analysis of a prenominal modifier, `A-aN-lM` before
+    `N-aD`, as in CCGbank's `N/N` + `N`. A determiner that begins the inner
+    `NP` determines the whole phrase and moves out of it. A possessive `NP`
+    is left alone.
+    """
+    for node in _nodes(root):
+        if _base(node) != "NP":
+            continue
+        children = node.children
+        for i in range(len(children) - 1):
+            inner, after = children[i], children[i + 1]
+            if (
+                _base(inner) == "NP"
+                and inner.children
+                and not _over_label(inner.children[-1], "POS")
+                and isinstance(after, Marked)
+                and after.label in _NOUNS
+            ):
+                lead = []
+                if len(inner.children) > 1 and _over_label(inner.children[0], "DT"):
+                    lead, inner.children = [inner.children[0]], inner.children[1:]
+                children[i : i + 1] = [*lead, Marked("(", "ADJP", [inner], ")", None)]
     return root
 
 
