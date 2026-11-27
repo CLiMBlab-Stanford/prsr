@@ -236,3 +236,17 @@ def test_development_version_treats_other_currency_signs_as_dollars():
     assert reannotate(line.format("C$"), version=DEVELOPMENT) == dollars.replace(
         "(N-aD $)", "(N-aD C$)"
     )
+
+
+def test_development_version_gives_flat_parentheticals_their_clause():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    inner = "(NP-SBJ (NNS analysts)) (VP (VBP say) (SBAR (-NONE- 0) (S (-NONE- *T*-1))))"
+    flat = (
+        "(S-1 (PP-LOC (IN In) (NP (NN theory))) (PRN (, ,) {} (, ,)) (NP-SBJ (NNS prices))"
+        " (VP (VBD rose)) (. .))"
+    )
+    assert reannotate(flat.format(inner)).startswith("(FAIL")
+    assert reannotate(flat.format(inner), version=DEVELOPMENT) == reannotate(
+        flat.format(f"(S {inner})"), version=DEVELOPMENT
+    )

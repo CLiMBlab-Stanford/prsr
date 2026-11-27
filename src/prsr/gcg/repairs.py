@@ -1282,7 +1282,9 @@ def repair(root: Marked, development: bool = False) -> Marked:
     root = _after_auxiliary(_HAVE)(root)
     root = _THIRD_PASS.run(root)
     root = _passive_by(root)
-    return flat_ranges(quoted_complements(root)) if development else root
+    if development:
+        root = parenthetical_clauses(flat_ranges(quoted_complements(root)))
+    return root
 
 
 def repair_line(text: str, spacing: bool = True) -> str | None:
@@ -1501,3 +1503,24 @@ def _drop_unit_traces(node: Marked) -> None:
     )
     if has_unit_qp:
         node.children = [c for c in children if not _over_label(c, "-NONE-", "*U*")]
+
+
+def parenthetical_clauses(root: Marked) -> Marked:
+    """A parenthetical `(PRN , NP-SBJ VP ,)` gets the `S` of the form `(PRN , (S NP-SBJ VP) ,)`.
+
+    The treebank brackets parentheticals such as `, analysts say ,` both
+    ways; the rules analyse the second form, and in the first the
+    parenthetical's subject and verb scatter among the host clause's
+    children when the `PRN` is flattened.
+    """
+    for node in _nodes(root):
+        if _base(node) != "PRN":
+            continue
+        phrases = [i for i, c in enumerate(node.children) if not _is_punctuation(c)]
+        if len(phrases) != 2 or phrases[1] != phrases[0] + 1:
+            continue
+        subject, verb = node.children[phrases[0]], node.children[phrases[1]]
+        if not (_base(subject) == "NP" and "-SBJ" in subject.label and _base(verb) == "VP"):
+            continue
+        node.children[phrases[0] : phrases[1] + 1] = [Marked("(", "S", [subject, verb], ")", None)]
+    return root
