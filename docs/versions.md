@@ -15,6 +15,12 @@ change them. [txtures](https://txtures.readthedocs.io) includes them in
 the identities of its `gcg_treebank`, `lvpcfg_grammar`, and `synproc_model`
 resources.
 
+`prsr.chart.CHART_VERSION` covers the provisional chart parser: it
+increments whenever preparing a grammar for it (`prsr.cascade`) or its
+parses would change. It is part of the key of `cache_dir` entries, and
+`Cascade.load` refuses files written under another value. Include it with
+`prsr.TRAIN_VERSION` when caching chart parses.
+
 The package version follows the API, not the results: a patch release can
 change a result if it fixes a bug, and then increments the matching
 constant and says so in its release notes.

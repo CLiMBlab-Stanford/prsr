@@ -17,7 +17,7 @@ contributors remain responsible for the code and documentation they publish.
 
 | Provider | Tool or agent | Model identifier | Period | Roles | Identification basis |
 | --- | --- | --- | --- | --- | --- |
-| Anthropic | Claude Code | claude-opus-5-5 | 2026-11 | design, implementation, testing, documentation | The active Claude Code environment exposes the model ID claude-opus-5-5. |
+| Anthropic | Claude Code | claude-opus-5-5 | 2026-11 to 2026-12 | design, implementation, testing, documentation | The active Claude Code environment exposes the model ID claude-opus-5-5. |
 
 ## Agent registration
 

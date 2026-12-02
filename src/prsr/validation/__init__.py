@@ -4,8 +4,9 @@ These reproduce, outside the test suite, the checks of prsr's agreement with
 its references: the gcg15 reannotation against ModelBlocks' Perl on
 all of WSJ, the latent-variable PCFG trainer against Berkeley's
 `GrammarTrainer`, the left-corner compilation against ModelBlocks'
-`ccmodel2synproccptmodel`, and the synproc parser against ModelBlocks'
-`synproc`. Run them with `python -m prsr.validation COMMAND`; `--help`
+`ccmodel2synproccptmodel`, the synproc parser against ModelBlocks'
+`synproc`, and the chart parser against Berkeley's
+`CoarseToFineMaxRuleParser`. Run them with `python -m prsr.validation COMMAND`; `--help`
 lists the commands, which run in the order of the pipeline. Long ones are
 meant to run as Slurm jobs, for example
 `sbatch --wrap "python -m prsr.validation berkeley-train 2"`.

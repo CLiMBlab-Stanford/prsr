@@ -47,3 +47,23 @@ directory's `berkeley/` folder or a directory written by `Grammar.save`
 (for example a txtures `lvpcfg_grammar` entry). `parse` writes
 `NAME.GRAMMAR.prsr-LEXICON.json`, and `score` reports labeled and unlabeled
 bracket scores from ModelBlocks' evalb and bits per word.
+
+The chart parser is checked against Berkeley's `CoarseToFineMaxRuleParser`
+on the same grammar:
+
+```bash
+python -m prsr.validation chart-dump seed2.3sm.gr sentences.txt
+python -m prsr.validation compare-chart-closure seed2.3sm
+python -m prsr.validation compare-chart seed2.3sm sentences.txt --device cuda
+```
+
+`chart-dump` runs the `ChartDump` harness (built by `berkeley-build`) on a
+saved Berkeley grammar: it writes the grammar, its unary closure, and, for
+each sentence of a tokenized file, the substates left after the pre-parses,
+the max-rule score, and the tree, into the work directory's
+`berkeley/chart/`. `compare-chart-closure` compares prsr's unary closure
+with Berkeley's. `compare-chart` reads the grammar into a `prsr.Grammar`,
+parses the same sentences with `ChartParser`, and reports how many
+sentences' pruned charts are identical, the exact-match rate and bracket F1
+between the two parsers' trees, the largest difference in max-rule score,
+and the time taken.

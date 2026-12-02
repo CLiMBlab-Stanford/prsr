@@ -81,6 +81,24 @@ def main(argv: list[str] | None = None) -> int:
         ("mode", {"choices": ["split", "merge"]}),
         ("grammar", {"help": "a dumped grammar file name"}),
     )
+    command(
+        "chart-dump",
+        "a Berkeley grammar, its unary closure, and its max-rule parses of sentences",
+        ("grammar", {"help": "a saved grammar file, such as seed2.3sm.gr"}),
+        ("sentences", {"nargs": "?", "help": "a file of tokenized sentences, one per line"}),
+    )
+    command(
+        "compare-chart-closure",
+        "prsr's unary closure against Berkeley's",
+        ("name", {"help": "a chart dump, such as seed2.3sm"}),
+    )
+    command(
+        "compare-chart",
+        "prsr's chart parser against Berkeley's parses of the same grammar",
+        ("name", {"help": "a chart dump with parses, such as seed2.3sm"}),
+        ("sentences", {"help": "the file of sentences given to chart-dump"}),
+        ("--device", {"default": "auto", "help": "a torch device, such as cuda or cpu"}),
+    )
     command("modelblocks-build", "compile ModelBlocks' compiler and parser in the work directory")
     command(
         "modelblocks-compile",
@@ -191,6 +209,15 @@ def main(argv: list[str] | None = None) -> int:
                     where, args.mode, args.grammar
                 ),
             }[name]()
+        elif name.startswith("chart") or name.startswith("compare-chart"):
+            from prsr.validation import chart
+
+            if name == "chart-dump":
+                chart.dump(where, args.grammar, args.sentences)
+            elif name == "compare-chart-closure":
+                chart.compare_closure(chart.dump_path(where, args.name))
+            else:
+                chart.compare_parses(chart.dump_path(where, args.name), args.sentences, args.device)
         elif name == "score":
             from prsr.validation import scoring
 
