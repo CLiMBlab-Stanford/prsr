@@ -72,3 +72,49 @@ transforms, so far one: the bottom-up rule that makes a controller `NP-n`
 the subject of a clause `S [NP-SBJ [-NONE- *-n]]`, which in ModelBlocks
 pulls the children between them into the clause's subject. `ARTICLE` is the line ModelBlocks writes before the trees
 of each file.
+
+## Cue graphs
+
+`prsr.gcg.cuegraph` builds ModelBlocks' cue graphs, which link each
+predicate to its arguments, from gcg15 trees. It reproduces ModelBlocks'
+`casp` pipeline in three stages, each a port of one ModelBlocks script:
+
+1. `lengthen(line)` (`lengthentrees.py`) restores the unary branches that
+   `kill_unaries` removed and retags attachments for the graph builder.
+2. `prsr.gcg.morph.morph(line)` (`make-trees-morphed.pl`, run without
+   options) adds `-x` tags naming each word's lemma and inflection.
+3. `cue_graph(line)` (`semcuegraph.py`) builds the graph of one morphed
+   tree, as `senttrees2discgraphs.py -e` does for a one-sentence discourse.
+
+ModelBlocks also has a linking step for coreference; without coreference
+input it copies the trees, so it is left out. `casp(line)` runs the three
+stages on a gcg15 line:
+
+```python
+from prsr.gcg.cuegraph import casp
+
+graph = casp("(S (N-lA kim) (V-aN (V-aN-bN sees) (N-lA pat)))")
+print(graph)
+```
+
+```
+0001E,r,0001Er 0001Er,0,N:kim 0001Er,1,0001r 0001Er,h,0001sH 0001s,r,0001r 0002r,0,B-aN-bN:see 0002r,1,0001s 0002r,2,0003s ...
+```
+
+A `CueGraph` maps (source, label) pairs to destinations, and `str` writes
+them as sorted `source,label,destination` triples, as ModelBlocks does.
+Node names start with the sentence number (`00`) and the word position
+(`01` for the first word). Label `0` gives a predicate, written as its
+category and lemma (`B-aN-bN:see`), and labels `1`, `2`, and so on give
+its arguments: above, *see* takes *kim* (`0001s`) as argument 1 and *pat*
+(`0003s`) as argument 2. The other labels (`r`, `h`, `c`, `e`, and so on)
+are ModelBlocks' links between a word's nodes and between conjuncts.
+`graph.messages` holds the warnings ModelBlocks would have printed, such as
+"No analysis for annotated binary expansion" for a node the builder has no
+rule for; the graph is still built.
+
+Each stage gives the same output as its ModelBlocks script on all 45,737
+non-`FAIL` trees of WSJ sections 00-24, and the graphs and warnings are the
+same. The input must be a gcg15 tree, not a `FAIL` tree. Lengthened and
+morphed trees use tags the gcg15 ruleset does not declare, so they are
+lines and `prsr.trees.Tree`s, not `GCGTree`s. The module is provisional.
