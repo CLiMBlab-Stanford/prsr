@@ -1,0 +1,570 @@
+# Draft gcg15 ruleset.
+#
+# Written from the ModelBlocks gcg15 output on WSJ. Rule examples are
+# synthetic, never treebank text.
+
+[ruleset]
+name = "gcg15"
+version = "draft"
+description = "Generalized categorial grammar as written by the ModelBlocks gcg15 reannotation."
+max_type_changes = 3
+
+[bases."''"]
+description = "Closing quotation mark."
+
+[bases.","]
+description = "Comma."
+
+[bases."-LRB-"]
+description = "Left bracket."
+
+[bases."-RRB-"]
+description = "Right bracket."
+
+[bases."."]
+description = "Sentence-final punctuation."
+
+[bases.":"]
+description = "Colon, semicolon, or dash."
+
+[bases."?"]
+description = "Question mark."
+
+[bases."A"]
+description = "Adjectival or predicative phrase."
+
+[bases."B"]
+description = "Base-form verb phrase."
+
+[bases."C"]
+description = "Complement clause, as introduced by 'that' (the complementizer is C-bV)."
+
+[bases."D"]
+description = "Determiner."
+
+[bases."De"]
+description = "Determiner selected by a few nouns in fixed expressions; rare (one category in WSJ gcg15 output)."
+
+[bases."F"]
+description = "'For' clause: 'for' (F-bI) with an infinitival clause."
+
+[bases."G"]
+description = "Gerund phrase."
+
+[bases."I"]
+description = "Infinitival phrase."
+
+[bases."L"]
+description = "Participial phrase."
+
+[bases."N"]
+description = "Noun phrase."
+
+[bases."Nc"]
+description = "'It' in an it-cleft."
+parent = "N"
+
+[bases."Ne"]
+description = "Expletive 'it' with an extraposed argument."
+parent = "N"
+
+[bases."O"]
+description = "'Of' phrase: 'of' (O-bN) with its noun phrase."
+
+[bases."PBack"]
+description = "Verb particle 'back', capitalized as written."
+
+[bases."PON"]
+description = "Verb particle 'on', capitalized as written."
+
+[bases."POS"]
+description = "Possessive apostrophe after a plural noun."
+
+[bases."PUP"]
+description = "Verb particle 'up', capitalized as written."
+
+[bases."PUp"]
+description = "Verb particle 'up', capitalized as written."
+
+[bases."Pabout"]
+description = "Verb particle 'about'."
+
+[bases."Pacross"]
+description = "Verb particle 'across'."
+
+[bases."Pahead"]
+description = "Verb particle 'ahead'."
+
+[bases."Palong"]
+description = "Verb particle 'along'."
+
+[bases."Papart"]
+description = "Verb particle 'apart'."
+
+[bases."Paround"]
+description = "Verb particle 'around'."
+
+[bases."Paside"]
+description = "Verb particle 'aside'."
+
+[bases."Paway"]
+description = "Verb particle 'away'."
+
+[bases."Pback"]
+description = "Verb particle 'back'."
+
+[bases."Pbehind"]
+description = "Verb particle 'behind'."
+
+[bases."Pby"]
+description = "Verb particle 'by'."
+
+[bases."Pc"]
+description = "Comma, as a punctuation argument."
+
+[bases."Pdown"]
+description = "Verb particle 'down'."
+
+[bases."Peven"]
+description = "Verb particle 'even'."
+
+[bases."Pfor"]
+description = "Verb particle 'for'."
+
+[bases."Pforth"]
+description = "Verb particle 'forth'."
+
+[bases."Pforward"]
+description = "Verb particle 'forward'."
+
+[bases."Pin"]
+description = "Verb particle 'in'."
+
+[bases."Pof"]
+description = "Verb particle 'of'."
+
+[bases."Poff"]
+description = "Verb particle 'off'."
+
+[bases."Pon"]
+description = "Verb particle 'on'."
+
+[bases."Popen"]
+description = "Verb particle 'open'."
+
+[bases."Pout"]
+description = "Verb particle 'out'."
+
+[bases."Pover"]
+description = "Verb particle 'over'."
+
+[bases."Ps"]
+description = "Semicolon, as a punctuation argument."
+
+[bases."Pthrough"]
+description = "Verb particle 'through'."
+
+[bases."Ptogether"]
+description = "Verb particle 'together'."
+
+[bases."Pup"]
+description = "Verb particle 'up'."
+
+[bases."Pupon"]
+description = "Verb particle 'upon'."
+
+[bases."Pwith"]
+description = "Verb particle 'with'."
+
+[bases."Pyet"]
+description = "Verb particle 'yet'."
+
+[bases."Q"]
+description = "Inverted (question) clause."
+
+[bases."R"]
+description = "Adverbial phrase."
+
+[bases."S"]
+description = "Sentence."
+
+[bases."V"]
+description = "Finite verb phrase or clause."
+
+[bases."``"]
+description = "Opening quotation mark."
+
+
+[wildcards.X]
+description = "Any category; used by conjunctions, as in X-cX-dX."
+
+[operators.a]
+kind = "category"
+description = "Initial argument, normally on the left."
+
+[operators.b]
+kind = "category"
+description = "Final argument, on the right."
+
+[operators.c]
+kind = "category"
+unordered = true
+description = "Conjunct."
+
+[operators.d]
+kind = "category"
+description = "Argument of a conjunction word."
+
+[operators.p]
+kind = "category"
+unordered = true
+description = "Punctuation argument."
+
+[operators.g]
+kind = "category"
+nonlocal = true
+description = "Gap."
+
+[operators.h]
+kind = "category"
+nonlocal = true
+description = "Nonlocal final argument."
+
+[operators.r]
+kind = "category"
+nonlocal = true
+description = "Relative pronoun antecedent."
+
+[operators.i]
+kind = "category"
+nonlocal = true
+description = "Interrogative."
+
+[operators.v]
+kind = "category"
+nonlocal = true
+description = "Passive argument."
+
+[operators.l]
+kind = "tag"
+position = "last"
+description = "Attachment operator: how a node composes with its sibling."
+values = { A = "Argument.", M = "Modifier.", C = "Conjunct.", N = "Nonlocal argument or filler.", S = "Sentence root." }
+
+# Compositions
+
+[[rules]]
+name = "argument-left"
+description = "A functor takes its initial argument on the left."
+schema = "?Y-lA  ?X-a?Y  =>  ?X"
+examples = ["(S (N-lA kim) (V-aN sleeps))"]
+
+[[rules]]
+name = "argument-right"
+description = "A functor takes its final argument on the right."
+schema = "?X-b?Y  ?Y-lA  =>  ?X"
+examples = ["(V-aN (V-aN-bN sees) (N-lA pat))"]
+
+[[rules]]
+name = "initial-argument-right"
+description = "A functor takes its initial argument on the right."
+schema = "?X-a?Y  ?Y-lA  =>  ?X"
+examples = ["(V-gS (V-aN-gS said) (N-lA kim))"]
+
+[[rules]]
+name = "modifier-left"
+description = "A modifier on the left leaves the category of its head."
+schema = "?M-lM  ?X  =>  ?X"
+examples = ["(N-aD (A-aN-lM red) (N-aD apple))"]
+
+[[rules]]
+name = "modifier-right"
+description = "A modifier on the right leaves the category of its head."
+schema = "?X  ?M-lM  =>  ?X"
+examples = ["(V-aN (V-aN sleeps) (R-aN-lM soundly))"]
+
+[[rules]]
+name = "conjunct-first"
+description = "A first conjunct combines with the rest of a coordination."
+schema = "?Y-lC  ?X-c?Y  =>  ?X"
+examples = ["(N (N-lC kim) (N-cN (X-cX-dX and) (N-lC pat)))"]
+
+[[rules]]
+name = "conjunct-middle"
+description = "A non-final conjunct combines with the rest of a coordination that still takes a conjunct."
+schema = "?Y-lC  ?X-c?Y  =>  ?X-c?Y"
+examples = ["(N (N-lC kim) (N-cN (N-lC pat) (N-cN (X-cX-dX and) (N-lC lee))))"]
+
+[[rules]]
+name = "punctuation-conjunction"
+description = "A colon or semicolon joins two conjuncts."
+schema = ":  ?Y-lC  =>  ?Y-c?Y-pPs"
+examples = ["(S-pPs-cS (: ;) (S-lC (N-lA pat) (V-aN left)))"]
+
+[[rules]]
+name = "conjunct-last"
+description = "A conjunction word takes the last conjunct."
+schema = "?X-d?Y  ?Y-lC  =>  ?X"
+examples = ["(N-cN (X-cX-dX and) (N-lC pat))"]
+
+[[rules]]
+name = "nonlocal-argument-right"
+description = "A functor takes a nonlocal final argument on the right."
+schema = "?X-h?Y  ?Y-lN  =>  ?X"
+examples = ["(N (N-hO (N-aD-bO side)) (O-lN (O-bN of) (N-lA town)))"]
+
+[[rules]]
+name = "filler-left"
+description = "A filler on the left fills the gap of the clause on its right."
+schema = "?Y-lN  ?X-g?Y  =>  ?X"
+examples = ["(C-rN (N-rN-lN who) (V-gN (V-aN sleeps)))"]
+
+[[rules]]
+name = "relative-modifier-right"
+description = "A relative clause modifies the phrase on its left."
+schema = "?X  ?M-r?Z-lN  =>  ?X"
+examples = ["(N (N kim) (C-rN-lN (N-rN-lN who) (V-gN (V-aN sleeps))))"]
+
+[[rules]]
+name = "relative-modifier-left"
+description = "A relative clause modifies the phrase on its right."
+schema = "?M-r?Z-lN  ?X  =>  ?X"
+examples = ["(S (V-rN-lN (R-aN-rN-lN when) (V-g{R-aN} (N-lA kim) (V-aN arrived))) (S (N-lA pat) (V-aN left)))"]
+
+[[rules]]
+name = "gapped-modifier-right"
+description = "A modifier with a gap modifies the phrase on its left."
+schema = "?X  ?M-g?Z-lN  =>  ?X"
+examples = ["(N-aD (N-aD place) (I-aN-g{R-aN}-lN (I-aN-b{B-aN} to) (B-aN-lA sleep)))"]
+
+[[rules]]
+name = "gapped-modifier-left"
+description = "A modifier with a gap modifies the phrase on its right."
+schema = "?M-g?Z-lN  ?X  =>  ?X"
+examples = ["(S (V-gS-lN (N-lA kim) (V-aN-gS said)) (S (N-lA pat) (V-aN left)))"]
+
+# Type changes
+
+[[rules]]
+name = "bare-noun"
+description = "A noun without a determiner is a noun phrase."
+schema = "N-aD  =>  N"
+examples = ["(N (N-aD water))"]
+
+[[rules]]
+name = "noun-modifier"
+description = "A noun modifies a noun."
+schema = "N-aD  =>  A-aN"
+examples = ["(N-aD (A-aN-lM (N-aD stone)) (N-aD wall))"]
+
+[[rules]]
+name = "noun-phrase-modifier"
+description = "A noun phrase modifies a noun."
+schema = "N  =>  A-aN"
+examples = ["(N (N kim) (A-aN-lM (N-b{N-aD} a) (N-aD-lA friend)))"]
+
+[[rules]]
+name = "noun-phrase-adverbial"
+description = "A noun phrase is used as an adverbial."
+schema = "N  =>  R-aN"
+examples = ["(V-aN (V-aN left) (R-aN-lM (N-b{N-aD} this) (N-aD-lA week)))"]
+
+[[rules]]
+name = "gerund-modifier"
+description = "A gerund modifies a noun."
+schema = "G-aN  =>  A-aN"
+examples = ["(N-aD (A-aN-lM (G-aN running)) (N-aD water))"]
+
+[[rules]]
+name = "adverbial-adjectival"
+description = "An adverbial is used as an adjectival."
+schema = "R-aN  =>  A-aN"
+examples = ["(V-aN (V-aN-b{A-aN} is) (A-aN-lA (R-aN-bN in) (N-lA town)))"]
+
+[[rules]]
+name = "participle-modifier"
+description = "A passive participle phrase is used as an adjectival."
+schema = "L-aN-vN  =>  A-aN"
+examples = ["(N-aD (A-aN-lM (L-aN-bN broken)) (N-aD glass))"]
+
+[[rules]]
+name = "participle-adverbial"
+description = "A passive participle phrase is used as an adverbial."
+schema = "L-aN-vN  =>  R-aN"
+examples = ["(V-aN (V-aN left) (R-aN-lM (L-aN-bN annoyed)))"]
+
+[[rules]]
+name = "implicit-subject"
+description = "Passive of a verb that takes a clause or small clause, as in 'is expected to win': the embedded clause's subject is the passive trace, so its -aN becomes -v, which then passes up the tree."
+schema = "?X-aN  =>  ?X-vN"
+where = { "?X" = ["I", "A", "B"] }
+examples = ["(L-aN-vN (L-aN-bI expected) (I-vN-lA (I-aN-b{B-aN} to) (B-aN-lA win)))"]
+
+[[rules]]
+name = "passive"
+description = "Passivization starts at a word whose final noun phrase argument is the passive trace; the argument becomes -v, which then passes up the tree. Applies to participles and to prepositions in pseudo-passives. Left general: it overgenerates, but narrowing it in the grammar would be thorny."
+schema = "?X-bN  =>  ?X-vN"
+examples = ["(L-aN-vN (L-aN-bN seen))"]
+
+[[rules]]
+name = "nonlocal-final-argument"
+description = "A final argument becomes nonlocal (extraposed)."
+schema = "?X-b?Y  =>  ?X-h?Y"
+examples = ["(N-aD-hO (N-aD-bO side))"]
+
+[[rules]]
+name = "object-gap"
+description = "A final argument becomes a gap."
+schema = "?X-b?Y  =>  ?X-g?Y"
+examples = ["(V-aN-gN (V-aN-bN saw))"]
+
+[[rules]]
+name = "subject-gap"
+description = "An initial argument becomes a gap."
+schema = "?X-a?Y  =>  ?X-g?Y"
+examples = ["(V-gN (V-aN-bN saw) (N-lA kim))"]
+
+[[rules]]
+name = "initial-nonlocal-argument"
+description = "An initial argument becomes nonlocal (extraposed)."
+schema = "?X-a?Y  =>  ?X-h?Y"
+examples = ["(A-hN (A-aN ready))"]
+
+[[rules]]
+name = "clause-gap-v"
+description = "A finite clause argument becomes a sentence gap."
+schema = "?X-bV  =>  ?X-gS"
+examples = ["(V-aN-gS (V-aN-bV said))"]
+
+[[rules]]
+name = "clause-gap-c"
+description = "A complement clause argument becomes a sentence gap."
+schema = "?X-bC  =>  ?X-gS"
+examples = ["(V-aN-gS (V-aN-bC said))"]
+
+[[rules]]
+name = "adjunct-gap"
+description = "A phrase gains a gap for an extracted adverbial modifier, filled by a relative or interrogative adverbial."
+schema = "?X  =>  ?X-g{R-aN}"
+where = { "?X" = ["V", "B", "A", "L", "N", "I", "R", "Q"] }
+examples = ["(V-aN-g{R-aN} (V-aN-bN saw) (N-lA kim))"]
+
+[[rules]]
+name = "question-inversion"
+description = "A finite verb takes its subject on the right, as in a question."
+schema = "V-aN-b?Y  =>  Q-b?Y-bN"
+examples = ["(Q-b{B-aN}-bN (V-aN-b{B-aN} did))"]
+
+[[rules]]
+name = "predicative-inversion"
+description = "A verb taking a predicate takes it first."
+schema = "V-aN-b{A-aN}  =>  V-a{A-aN}-bN"
+examples = ["(V-a{A-aN}-bN (V-aN-b{A-aN} is))"]
+
+[[rules]]
+name = "sentence"
+description = "A finite clause is a sentence."
+schema = "V  =>  S"
+examples = ["(S (N-lA kim) (V-aN sleeps))"]
+
+[[rules]]
+name = "complement-clause"
+description = "A finite clause is a complement clause."
+schema = "V  =>  C"
+examples = ["(C (N-lA kim) (V-aN sleeps))"]
+
+[[rules]]
+name = "comma-conjunct"
+description = "A coordination expects a comma."
+schema = "?X-c?Y  =>  ?X-c?Y-pPc"
+examples = ["(N-cN-pPc (X-cX-dX and) (N-lC pat))"]
+
+[[rules]]
+name = "semicolon-conjunct"
+description = "A coordination expects a semicolon."
+schema = "?X-c?Y  =>  ?X-c?Y-pPs"
+examples = ["(N-cN-pPs (X-cX-dX and) (N-lC pat))"]
+
+[[rules]]
+name = "punctuation-drop-comma"
+description = "An expected comma is left unexpressed."
+schema = "?X-pPc  =>  ?X"
+examples = ["(N (N-lC kim) (N-pPc-cN (X-cX-dX and) (N-lC pat)))"]
+
+[[rules]]
+name = "punctuation-drop-semicolon"
+description = "An expected semicolon is left unexpressed."
+schema = "?X-pPs  =>  ?X"
+examples = ["(N (N-lC kim) (N-pPs-cN (X-cX-dX and) (N-lC pat)))"]
+
+[[rules]]
+name = "infinitive-adverbial"
+description = "An infinitival phrase is used as an adverbial."
+schema = "I-aN  =>  R-aN"
+examples = ["(V-aN (V-aN left) (R-aN-lM (I-aN-b{B-aN} to) (B-aN-lA win)))"]
+
+[[rules]]
+name = "gerund-adverbial"
+description = "A gerund phrase is used as an adverbial."
+schema = "G-aN  =>  R-aN"
+examples = ["(V-aN (V-aN left) (R-aN-lM (G-aN-bN carrying) (N-lA bags)))"]
+
+[[rules]]
+name = "gerund-noun-phrase"
+description = "A gerund phrase is used as a noun phrase."
+schema = "G-aN  =>  N"
+examples = ["(S (N-lA (G-aN-bN reading) (N-lA books)) (V-aN helps))"]
+
+[[rules]]
+name = "gap-relative"
+description = "A finite clause with a gap is a relative clause."
+schema = "V-g?Y  =>  C-r?Y"
+examples = ["(N (N book) (C-rN-lN (N-lA kim) (V-aN-gN (V-aN-bN read))))"]
+
+[[rules]]
+name = "determiner-noun-phrase"
+description = "A determiner is used as a noun phrase."
+schema = "D  =>  N"
+examples = ["(N (N-lA kim) (D-aN 's))"]
+
+[[rules]]
+name = "imperative"
+description = "A base-form verb phrase is an imperative sentence."
+schema = "B-aN  =>  S"
+examples = ["(S (B-aN-bN read) (N-lA books))"]
+
+[[rules]]
+name = "interrogative-sentence"
+description = "An inverted clause with an interrogative is a sentence."
+schema = "Q-i?Y  =>  S"
+examples = ["(S (N-iN-lN what) (Q-gN (Q-b{B-aN} (Q-b{B-aN}-bN (V-aN-b{B-aN} did)) (N-lA kim)) (B-aN-gN-lA (B-aN-bN see))))"]
+
+[[rules]]
+name = "adverbial-gap-relative"
+description = "A finite clause with an adverbial gap is a relative clause on a noun phrase."
+schema = "V-g{R-aN}  =>  C-rN"
+examples = ["(N (N place) (C-rN-lN (N-lA kim) (V-aN-g{R-aN} (V-aN sleeps))))"]
+
+[[rules]]
+name = "clause-nonlocal-v"
+description = "A finite clause argument becomes a nonlocal sentence argument."
+schema = "?X-bV  =>  ?X-hS"
+examples = ["(V-aN-hS (V-aN-bV said))"]
+
+[[rules]]
+name = "question-sentence"
+description = "An inverted clause is a sentence (a yes-no question)."
+schema = "Q  =>  S"
+examples = ["(S (Q-b{B-aN} (Q-b{B-aN}-bN (V-aN-b{B-aN} did)) (N-lA kim)) (B-aN-lA leave))"]
+
+[[rules]]
+name = "vp-ellipsis"
+description = "An auxiliary's verb phrase argument is elided."
+schema = "V-aN-b{B-aN}  =>  V-aN"
+examples = ["(V-aN (V-aN-b{B-aN} did))"]
+
+[[rules]]
+name = "locative-inversion"
+description = "A copula's fronted predicate is extracted as an adverbial modifier, leaving the subject after the verb."
+schema = "V-aN-b{A-aN}  =>  V-aN-g{R-aN}"
+examples = ["(V-aN-g{R-aN} (V-aN-b{A-aN} is))"]

@@ -12,6 +12,7 @@ nav:
   - Training: training.md
   - Parsing: parsing.md
   - gcg15 reannotation: gcg.md
+  - gcg15 grammar: gcg15-grammar.md
   - Versions and caching: versions.md
   - Validation: validation.md
   - API stability: api.md
