@@ -395,3 +395,13 @@ def test_development_version_gives_unlike_coordinations_the_first_conjuncts_cate
     older = line.format("(NP (CD 35)) (CC or) (ADJP (JJR older))")
     assert reannotate(older).startswith("(FAIL")
     assert "(A-aN-lM (R-aN-lM (R-aN or)) (A-aN older))" in reannotate(older, version=DEVELOPMENT)
+
+
+def test_development_version_gives_a_root_phrase_its_own_category():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    headline = "(PP-LOC-HLN (IN On) (NP (JJ quiet) (NN river) (NNS banks)) (: :))"
+    assert reannotate(headline).startswith("(FAIL")
+    assert reannotate(headline, version=DEVELOPMENT).startswith("(R-aN-lS (R-aN (R-aN-bN On)")
+    adjective = "(ADJP (JJ Good) (PP (IN for) (NP (PRP him))) (. .))"
+    assert reannotate(adjective, version=DEVELOPMENT).startswith("(A-aN-lS (A-aN (A-aN Good)")

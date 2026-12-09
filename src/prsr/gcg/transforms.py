@@ -1043,23 +1043,28 @@ _FRAGMENT_CATEGORIES = {"NP": "N", "ADJP": "A-aN", "ADVP": "R-aN", "PP": "R-aN"}
 
 
 def fragment_root(root: Marked) -> Marked:
-    """The development version's category for a root `FRAG` over one phrase, after the bottom-up passes.
+    """The development version's category for a root phrase or `FRAG` over one, after the bottom-up passes.
 
     The root takes the category its lone phrase indicates: `N` for `NP`,
     `A-aN` for `ADJP`, `R-aN` for `ADVP` and `PP`, and for `VP` the
     `X-aN` of its `-TOBE` mark (`VP-TOBEIP` gives `I-aN`). Other roots, and
-    a `VP` without a mark, are left as they are.
+    a `VP` without a mark, are left as they are. A root `ADJP`, `ADVP`,
+    `PP`, or `VP` (not under a `FRAG`) is treated as its own lone phrase.
     """
     from prsr.gcg.repairs import lone_phrase
     from prsr.gcg.trees import Category
 
     phrase = lone_phrase(root)
-    if phrase is None:
-        return root
-    category = Category.parse(phrase.label)
+    if phrase is not None:
+        label = phrase.label
+    else:  # a root phrase itself (`PP`, `ADJP`, ...), named by its last feature
+        label = next((t.arg for t in Category.parse(root.label).features if t.op == "f"), "")
+        if label not in ("ADJP", "ADVP", "PP", "VP"):
+            return root
+    category = Category.parse(label)
     found = _FRAGMENT_CATEGORIES.get(category.base)
     if category.base == "VP":
-        mark = re.search(r"-TOBE([VIBLA])P", phrase.label)
+        mark = re.search(r"-TOBE([VIBLA])P", label)
         found = None if mark is None else f"{mark[1]}-aN"
     if found is not None:
         at = root.label.find("-lS-f")

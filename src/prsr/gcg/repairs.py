@@ -284,13 +284,14 @@ def _honorifics(root):
 
 
 def _root_s_development(root):
-    """`_root_s`, except that a root `NP...` is not wrapped.
+    """`_root_s`, except that a root phrase (`NP`, `ADJP`, `ADVP`, `PP`, `VP`) is not wrapped.
 
     In version 1 the wrap keeps `prsr.gcg.rules.normalize` from giving such
-    a root its own category (`N-lS-fNP`), so it becomes `S` over nominal
-    material, which no rule analyses.
+    a root its own category (`N-lS-fNP`), so it becomes `S` over material
+    of another category, which no rule analyses. A root `FRAG` over one
+    such phrase is not wrapped either.
     """
-    if Category.parse(root.label).base == "NP" or lone_phrase(root) is not None:
+    if Category.parse(root.label).base in _FRAGMENT_PHRASES or lone_phrase(root) is not None:
         return root
     return _root_s(root)
 
