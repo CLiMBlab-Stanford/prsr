@@ -6,7 +6,7 @@ are the implementation and may change in minor versions.
 
 __version__ = "0.1.1"
 
-TRAIN_VERSION = 2
+TRAIN_VERSION = 3
 """Increment whenever `train` would give a different grammar for the same trees and options.
 
 Caches of trained grammars, such as txtures' `lvpcfg_grammar`, include it in
@@ -14,7 +14,7 @@ their identity. Changes that keep the result identical, such as speedups,
 leave it alone. The count continues txtures' trainer version.
 """
 
-PARSE_VERSION = 1
+PARSE_VERSION = 2
 """Increment whenever exporting, compiling, or parsing would give different results.
 
 That covers `Grammar.pcfg`, the left-corner compilation, and the surprisal,

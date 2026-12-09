@@ -141,6 +141,32 @@ def test_inside_does_not_underflow_on_long_trees():
     assert abs(float(found[0]) - 400 * torch.log(torch.tensor(1e-3, dtype=torch.float64))) < 1e-8
 
 
+def test_trees_with_likelihood_zero_are_skipped():
+    import torch
+
+    from prsr.inside import BINARY, LEXICAL, encode, expected_counts, log_likelihoods
+
+    # The second tree uses lexical entry 2, which has probability 0 in every substate.
+    trees = [
+        [(LEXICAL, 0, -1, -1), (LEXICAL, 1, -1, -1), (BINARY, 0, 0, 1)],
+        [(LEXICAL, 2, -1, -1), (LEXICAL, 1, -1, -1), (BINARY, 0, 0, 1)],
+    ]
+    generator = torch.Generator().manual_seed(0)
+    binary = torch.rand(1, 2, 2, 2, generator=generator, dtype=torch.float64)
+    unary = torch.zeros(0, 2, 2, dtype=torch.float64)
+    lexical = torch.rand(3, 2, generator=generator, dtype=torch.float64)
+    lexical[2] = 0
+    each = log_likelihoods(encode(trees), binary, unary, lexical)
+    assert torch.isfinite(each[0]) and each[1] == -torch.inf
+    # Counts are those of the first tree alone.
+    total, *counts = expected_counts(encode(trees), binary, unary, lexical)
+    alone, *reference = expected_counts(encode(trees[:1]), binary, unary, lexical[:2])
+    assert abs(float(total - alone)) < 1e-12
+    torch.testing.assert_close(counts[0], reference[0])
+    torch.testing.assert_close(counts[2][:2], reference[2])
+    assert not counts[2][2].any()
+
+
 # Lexicon and M-step
 
 
@@ -173,6 +199,21 @@ def test_rare_words_share_the_unseen_distribution():
     np.testing.assert_allclose(lexicon.word_tag[0]["dog"], [0.55, 0.45])
     # P(word | tag substate) by Bayes' rule, nearly the relative frequency without smoothing
     np.testing.assert_allclose(lexicon.score("cat", 0, 1, no_smoothing=True), [0.5, 0.5], rtol=1e-3)
+
+
+def test_unknown_word_score_is_zero_for_a_substate_without_counts():
+    import warnings
+
+    import numpy as np
+
+    from prsr.lexicon import Lexicon
+
+    lexicon = Lexicon({0: 2})
+    lexicon.train_token("cat", 0, 1, np.array([1.0, 0.0]), previous_counts={})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        scores = lexicon.score("zebra", 0, 1, no_smoothing=False)
+    assert scores[0] > 0 and scores[1] == 0
 
 
 def test_normalize_divides_by_parent_totals_and_prunes():
