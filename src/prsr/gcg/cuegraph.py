@@ -19,17 +19,32 @@ nonlocal feature, `-lR` relative, `-lU` argument of a function word, `-lQ`,
 `-lV`, `-lZ`, `-lE` type changes). Lengthened trees are not valid under the
 gcg15 ruleset, so they are plain `prsr.trees.Tree`s and lines.
 
+`prsr.gcg.morph.morph(line)` adds the morph tags. Linking is the identity
+here: ModelBlocks copies the trees when there is no coreference input.
+
+`cue_graph(line)` builds the graph of one morphed tree line, as
+`senttrees2discgraphs.py -e` does for a one-sentence discourse (sentence
+number `00`), and `casp(line)` runs the whole chain on a gcg15 line. A
+`CueGraph` maps (source, label) pairs to destinations; `str` writes
+ModelBlocks' format, `source,label,destination` triples sorted and joined
+by spaces, and `messages` holds the warnings ModelBlocks would have
+printed.
+
 This module is provisional: its names may change in a minor release.
 """
 
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from prsr.gcg.trees import parse
 from prsr.trees import Tree
 
-__all__ = ["deps", "lengthen", "lengthen_tree"]
+if TYPE_CHECKING:
+    from prsr.gcg._semcuegraph import CueGraph
+
+__all__ = ["CueGraph", "casp", "cue_graph", "deps", "lengthen", "lengthen_tree"]
 
 
 def deps(s: str, ops: str = "abcdghirv") -> list[str]:
@@ -208,3 +223,32 @@ def lengthen(line: str) -> str:
     line = re.sub("-iN-gN", "-gN-iN", line.strip())
     line = re.sub("-rN-vN", "-vN-rN", line)
     return str(lengthen_tree(parse(line)))
+
+
+def cue_graph(line: str) -> CueGraph:
+    """The finalized cue graph of one morphed tree line.
+
+    Raises `prsr.gcg._semcuegraph.CueGraphError` where ModelBlocks would
+    exit.
+    """
+    from prsr.gcg._semcuegraph import SemCueGraph
+
+    graph = SemCueGraph()
+    graph.add(parse(line.strip()), "00")
+    graph.finalize()
+    return graph
+
+
+def casp(line: str) -> CueGraph:
+    """The cue graph of one gcg15 tree line, through lengthening and morph tags."""
+    from prsr.gcg.morph import morph
+
+    return cue_graph(morph(lengthen(line)))
+
+
+def __getattr__(name: str):
+    if name == "CueGraph":
+        from prsr.gcg._semcuegraph import CueGraph
+
+        return CueGraph
+    raise AttributeError(name)
