@@ -1523,11 +1523,7 @@ def _drop_unit_traces(node: Marked) -> None:
     """
     children = node.children
     has_unit_qp = any(
-        _base(c) == "QP"
-        and (
-            _has_unit(c.children, [])
-            or _currency_range(c.children)
-        )
+        _base(c) == "QP" and (_has_unit(c.children, []) or _currency_range(c.children))
         for c in children
     )
     if has_unit_qp:
@@ -1684,9 +1680,8 @@ def or_more(root: Marked) -> Marked:
                 continue
             conjunction, degree = child.children
             if (
-                (_over_label(conjunction, "CC", "or") or _over_label(conjunction, "CC", "and"))
-                and any(_over_label(degree, t, w) for t in ("JJR", "RBR") for w in ("more", "less"))
-            ):
+                _over_label(conjunction, "CC", "or") or _over_label(conjunction, "CC", "and")
+            ) and any(_over_label(degree, t, w) for t in ("JJR", "RBR") for w in ("more", "less")):
                 conjunction.label = "RB"
                 degree.label = "JJR"
                 child.label = "ADJP" + child.label[2:]

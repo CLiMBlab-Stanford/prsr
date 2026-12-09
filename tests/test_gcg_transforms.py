@@ -303,7 +303,9 @@ def test_development_version_gives_bracketed_ranges_the_range_analysis():
 def test_development_version_keeps_fronted_embedded_questions_declarative():
     from prsr.gcg import DEVELOPMENT, reannotate
 
-    clause = "(S (NP-SBJ (NNS discoveries)) (VP (MD will) (VP (VB lead) (ADVP-DIR (-NONE- *T*-1)))))"
+    clause = (
+        "(S (NP-SBJ (NNS discoveries)) (VP (MD will) (VP (VB lead) (ADVP-DIR (-NONE- *T*-1)))))"
+    )
     fronted = (
         f"(S (SBAR-TPC-2 (WHADVP-1 (WRB where)) {clause}) (, ,) (NP-SBJ (NNS scientists))"
         " (VP (VBP know) (SBAR (-NONE- *T*-2))) (. .))"
@@ -359,9 +361,8 @@ def test_development_version_reads_a_noun_phrase_before_a_noun_as_its_modifier()
 
     line = "(S (NP-SBJ (NP (NP (DT the) (NNS futures)) (NNS markets))) (VP (VBD fell)) (. .))"
     assert reannotate(line).startswith("(FAIL")
-    assert (
-        "(N-lA (N-b{N-aD} the) (N-aD-lA (A-aN-lM (A-aN futures)) (N-aD markets)))"
-        in reannotate(line, version=DEVELOPMENT)
+    assert "(N-lA (N-b{N-aD} the) (N-aD-lA (A-aN-lM (A-aN futures)) (N-aD markets)))" in reannotate(
+        line, version=DEVELOPMENT
     )
     possessive = "(S (NP-SBJ (NP (NNP John) (POS 's)) (NN car)) (VP (VBD fell)) (. .))"
     assert reannotate(possessive, version=DEVELOPMENT) == reannotate(possessive)
@@ -391,7 +392,9 @@ def test_development_version_gives_unlike_coordinations_the_first_conjuncts_cate
     line = "(S (NP-SBJ (PRP It)) (VP (VBZ is) (UCP-PRD {})) (. .))"
     growing = line.format("(NP (DT a) (NN company)) (, ,) (CC and) (VP (VBG growing))")
     assert reannotate(growing).startswith("(FAIL")
-    assert "(N-cN-pPc (X-cX-dX and) (N-lC (G-aN growing)))" in reannotate(growing, version=DEVELOPMENT)
+    assert "(N-cN-pPc (X-cX-dX and) (N-lC (G-aN growing)))" in reannotate(
+        growing, version=DEVELOPMENT
+    )
     older = line.format("(NP (CD 35)) (CC or) (ADJP (JJR older))")
     assert reannotate(older).startswith("(FAIL")
     assert "(A-aN-lM (R-aN-lM (R-aN or)) (A-aN older))" in reannotate(older, version=DEVELOPMENT)
