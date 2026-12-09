@@ -394,7 +394,11 @@ def test_lexical_scores_match_lexicon_score():
     for k, (word, position) in enumerate(keys):
         for tag in (A, B):
             expected = lexicon.score(word, tag, position, no_smoothing=False)
-            np.testing.assert_array_equal(scores[k, tag, : len(expected)], expected)
+            # The smoothing matrix product sums in an order that depends on the BLAS
+            # build, so the two may differ by a few ulp; a formula error would not.
+            np.testing.assert_allclose(
+                scores[k, tag, : len(expected)], expected, rtol=1e-12, atol=0
+            )
         assert not scores[k, [ROOT, S, X]].any()
 
 
