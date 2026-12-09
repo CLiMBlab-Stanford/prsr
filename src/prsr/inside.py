@@ -22,6 +22,7 @@ are added up, so long sentences do not underflow. Categories have up to
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -153,9 +154,18 @@ def log_likelihoods(
         if node_offsets is not None:
             scores = scores + node_offsets[level.nodes]
         total = scores.sum(dim=1)
-        inside[level.start : level.stop] = scores / total.unsqueeze(1)
-        log_scale[level.start : level.stop] = below + torch.log(total)
-    return log_scale[encoded.roots] + torch.log(inside[encoded.roots, 0])
+        # A node whose scores are all 0 gets inside scores of 0 and no scale,
+        # so its tree's likelihood is 0 below instead of NaN.
+        safe = torch.where(total > 0, total, torch.ones_like(total))
+        inside[level.start : level.stop] = scores / safe.unsqueeze(1)
+        log_scale[level.start : level.stop] = below + torch.log(safe)
+    root = inside[encoded.roots, 0]
+    possible = root > 0
+    # Trees with likelihood 0 get -inf and contribute no gradient.
+    values = log_scale[encoded.roots] + torch.log(
+        torch.where(possible, root, torch.ones_like(root))
+    )
+    return torch.where(possible, values, torch.full_like(values, -math.inf))
 
 
 BINARY_CHUNK = 1 << 28
@@ -203,10 +213,12 @@ def expected_counts(
 
     A weight's expected count is the posterior expected number of times it
     is used, summed over the trees: the weight times the derivative of the
-    total log-likelihood with respect to it.
+    total log-likelihood with respect to it. Trees with likelihood 0 are
+    left out of both, as Berkeley skips them.
     """
     params = [p.detach().requires_grad_(True) for p in (binary, unary, lexical)]
-    total = log_likelihoods(encoded, *params).sum()
+    each = log_likelihoods(encoded, *params)
+    total = each[torch.isfinite(each)].sum()
     grads = torch.autograd.grad(total, params, allow_unused=True)
     counts = [
         (g if g is not None else torch.zeros_like(p)) * p.detach()

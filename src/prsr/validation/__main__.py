@@ -36,6 +36,26 @@ def main(argv: list[str] | None = None) -> int:
         section,
         ("--processes", {"type": int, "default": 8}),
     )
+    command(
+        "gcg15-states",
+        "check that every state the gcg15 rules see in one section reads back as a tree",
+        section,
+        ("--processes", {"type": int, "default": 8}),
+    )
+    command(
+        "gcg15-rules",
+        "check the gcg15 tree rules against their regexes on one section",
+        section,
+        ("--processes", {"type": int, "default": 8}),
+    )
+    command(
+        "gcg15-failures",
+        "rank where gcg15 reannotation fails over WSJ sections",
+        ("sections", {"nargs": "+", "help": "two-digit WSJ sections"}),
+        ("--processes", {"type": int, "default": 8}),
+        ("--top", {"type": int, "default": 40}),
+        ("--version", {"default": "1", "help": "gcg15 version: a number or 'development'"}),
+    )
     command("berkeley-build", "clone the Berkeley parser and compile the Java harnesses")
     command("berkeley-prepare", "the trainer's input from the gcg15 references of WSJ 02-21")
     command(
@@ -60,6 +80,24 @@ def main(argv: list[str] | None = None) -> int:
         "a split or merge against Java's",
         ("mode", {"choices": ["split", "merge"]}),
         ("grammar", {"help": "a dumped grammar file name"}),
+    )
+    command(
+        "chart-dump",
+        "a Berkeley grammar, its unary closure, and its max-rule parses of sentences",
+        ("grammar", {"help": "a saved grammar file, such as seed2.3sm.gr"}),
+        ("sentences", {"nargs": "?", "help": "a file of tokenized sentences, one per line"}),
+    )
+    command(
+        "compare-chart-closure",
+        "prsr's unary closure against Berkeley's",
+        ("name", {"help": "a chart dump, such as seed2.3sm"}),
+    )
+    command(
+        "compare-chart",
+        "prsr's chart parser against Berkeley's parses of the same grammar",
+        ("name", {"help": "a chart dump with parses, such as seed2.3sm"}),
+        ("sentences", {"help": "the file of sentences given to chart-dump"}),
+        ("--device", {"default": "auto", "help": "a torch device, such as cuda or cpu"}),
     )
     command("modelblocks-build", "compile ModelBlocks' compiler and parser in the work directory")
     command(
@@ -145,6 +183,17 @@ def main(argv: list[str] | None = None) -> int:
 
             if name == "gcg15-reference":
                 gcg15.reference(where, args.section)
+            elif name == "gcg15-rules":
+                return 1 if gcg15.rules(where, args.section, args.processes) else 0
+            elif name == "gcg15-failures":
+                version = int(args.version) if args.version.isdigit() else args.version
+                return (
+                    1
+                    if gcg15.failures(where, args.sections, args.processes, args.top, version)
+                    else 0
+                )
+            elif name == "gcg15-states":
+                return 1 if gcg15.states(where, args.section, args.processes) else 0
             else:
                 return 1 if gcg15.compare(where, args.section, args.processes) else 0
         elif name.startswith("berkeley") or name in ("compare-onestep", "compare-split-merge"):
@@ -160,6 +209,15 @@ def main(argv: list[str] | None = None) -> int:
                     where, args.mode, args.grammar
                 ),
             }[name]()
+        elif name.startswith("chart") or name.startswith("compare-chart"):
+            from prsr.validation import chart
+
+            if name == "chart-dump":
+                chart.dump(where, args.grammar, args.sentences)
+            elif name == "compare-chart-closure":
+                chart.compare_closure(chart.dump_path(where, args.name))
+            else:
+                chart.compare_parses(chart.dump_path(where, args.name), args.sentences, args.device)
         elif name == "score":
             from prsr.validation import scoring
 

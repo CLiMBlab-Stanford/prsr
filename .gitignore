@@ -45,3 +45,4 @@ __pycache__/
 # Validation results (python -m prsr.validation); derived from the licensed
 # Penn Treebank, so never committed
 /validation-work/
+.aider*

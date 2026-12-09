@@ -210,6 +210,8 @@ class Lexicon:
                 c_s = self.word_count.get(sig, 0.0)
                 p_t_u = unseen_tag[s] / self.total_unseen
                 p_t_s = (c_ts + SMOOTHING[0] * p_t_u) / (c_s + SMOOTHING[0])
+                if tag_count[s] == 0:
+                    continue
                 p_w_t = p_t_s * (1.0 / self.total) / (tag_count[s] / self.total)
             result[s] = 1e-87 if p_w_t == 0 else p_w_t
         if self.smoother is not None and tag in self.smoother:
