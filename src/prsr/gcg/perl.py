@@ -11,6 +11,7 @@ Perl would:
   (empty when it did not match), `\\n` and `\\t` are a newline and a tab, and
   any other escaped character stands for itself;
 - `g` replaces every match, and otherwise only the first is replaced;
+- `i` matches without regard to case, as Perl's `/i`;
 - patterns are matched with `re.ASCII`, so `\\s` and `\\w` mean what they mean
   for Perl on bytes.
 
@@ -69,14 +70,17 @@ def replacement_pieces(replacement: str, variables: Mapping[str, str]) -> list[s
 
 
 _Compiled = tuple[re.Pattern[str], Callable[[re.Match[str]], str]]
-_CACHE: dict[tuple[str, str, int], _Compiled] = {}
+_CACHE: dict[tuple[str, str, int, bool], _Compiled] = {}
 
 
-def _compile(pattern: str, replacement: str, variables: Mapping[str, str]) -> _Compiled:
-    key = (pattern, replacement, id(variables))
+def _compile(
+    pattern: str, replacement: str, variables: Mapping[str, str], i: bool = False
+) -> _Compiled:
+    key = (pattern, replacement, id(variables), i)
     found = _CACHE.get(key)
     if found is None:
-        regex = re.compile(interpolate(pattern, variables), re.ASCII)
+        flags = re.ASCII | (re.IGNORECASE if i else 0)
+        regex = re.compile(interpolate(pattern, variables), flags)
         pieces = replacement_pieces(replacement, variables)
 
         def expand(match: re.Match[str]) -> str:
@@ -98,9 +102,9 @@ class PerlString:
         self.variables = variables if variables is not None else {}
         self.scalars: dict[str, float] = {}
 
-    def sub(self, pattern: str, replacement: str, g: bool = False) -> bool:
-        """Apply `s/pattern/replacement/` (with `g`, `s///g`); whether anything changed."""
-        regex, expand = _compile(pattern, replacement, self.variables)
+    def sub(self, pattern: str, replacement: str, g: bool = False, i: bool = False) -> bool:
+        """Apply `s/pattern/replacement/` (with `g`, `s///g`; with `i`, `s///i`); whether anything changed."""
+        regex, expand = _compile(pattern, replacement, self.variables, i)
         self.text, count = regex.subn(expand, self.text, count=0 if g else 1)
         return count > 0
 
