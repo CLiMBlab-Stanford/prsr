@@ -73,6 +73,51 @@ the subject of a clause `S [NP-SBJ [-NONE- *-n]]`, which in ModelBlocks
 pulls the children between them into the clause's subject. `ARTICLE` is the line ModelBlocks writes before the trees
 of each file.
 
+## Typed trees
+
+`prsr.gcg.typed_trees.GCGTree` is a GCG tree that is valid under a
+ruleset. Each node stores the rule that derives its category from its
+children's, and building a node that no rule licenses raises
+`CompositionError`. The rules come from a ruleset file, not from code;
+`prsr.gcg.ruleset.builtin("gcg15")` loads the draft gcg15 ruleset
+(`src/prsr/gcg/rulesets/gcg15.toml`), which licenses 91.6% of the
+non-`FAIL` WSJ gcg15 trees. [The gcg15 grammar](gcg15-grammar.md) lists its
+categories and rules; it is generated from the ruleset with
+`python -m prsr.gcg.specification gcg15`.
+
+```python
+from prsr.gcg.ruleset import builtin
+from prsr.gcg.typed_trees import GCGTree, check
+
+gcg15 = builtin("gcg15")
+tree = GCGTree.parse("(S (N-lA kim) (V-aN (V-aN-bN sees) (N-lA pat)))", gcg15)
+tree.derivation.composition      # 'argument-left'
+tree.derivation.type_changes     # ('sentence',): V becomes S
+
+for failure in check("(S (N-lA kim) (V-aN (V-aN-bN sees) (A-aN-lA red)))", gcg15):
+    print(failure)               # at [1] (V-aN -> V-aN-bN A-aN-lA): no rule licenses ...
+```
+
+- `GCGTree.parse(line, ruleset)` raises at the first node no rule licenses;
+  `check(line, ruleset)` returns the tree, or a list of every `Failure` with
+  the node's path, for treebank sweeps.
+- Trees are immutable. `tree.edit()` starts a transaction:
+  `set_category(path, label)` and `replace(path, subtree)` record edits,
+  and `commit()` returns a new tree, or raises `EditError` with every
+  failing node and leaves the original unchanged. A path is a tuple of
+  child indices from the root.
+- `prsr.gcg.store_states.store_states(tree)` gives the left-corner store
+  state after each word (preterminal, fork, join, and the store's apex and
+  base pairs); `str` of a state writes the line ModelBlocks'
+  `linetrees2tokdecs.py` writes, and the two agree on all valid WSJ trees.
+- `prsr.gcg.dependencies.dependencies(tree)` gives labeled word
+  dependencies: above, *sees* takes *kim* with label `a` and *pat* with
+  label `b`. Gaps, relative clauses, and extraposed arguments are traced
+  to their fillers, so in *the book kim read*, *read* takes *book* with
+  label `b`.
+
+These modules are provisional.
+
 ## Cue graphs
 
 `prsr.gcg.cuegraph` builds ModelBlocks' cue graphs, which link each
