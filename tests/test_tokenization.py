@@ -242,9 +242,15 @@ def ptb(line: str) -> list[str]:
         # Only the final period splits; abbreviations keep theirs and gain a "." token.
         ("Mr. Smith went.", ["Mr.", "Smith", "went", "."]),
         ("He moved to the U.S.", ["He", "moved", "to", "the", "U.S.", "."]),
-        ("He works at Acme Corp.", ["He", "works", "at", "Acme", "Corp.", "."]),
+        ("He works at Acme Corp.", ["He", "works", "at", "Acme", "Corp", "."]),
+        ("It opened at 9 a.m.", ["It", "opened", "at", "9", "a.m", "."]),
+        # Currency prefixes, %-compounds, and the pound sign as WSJ writes them.
+        ("US$5 and C$ 3, $4", ["US$", "5", "and", "C$", "3", ",", "$", "4"]),
+        ("an 80%-owned unit, up 5%", ["an", "80%-owned", "unit", ",", "up", "5", "%"]),
+        ("(£1.3bn) £20m", ["-LRB-", "#", "1.3bn", "-RRB-", "#", "20m"]),
         ('It ended."', ["It", "ended", ".", "''"]),
         ("Wait...", ["Wait", "..."]),
+        ("placed by Acme Corp.:", ["placed", "by", "Acme", "Corp.", ":"]),
     ],
 )
 def test_ptb_rules(line, forms):

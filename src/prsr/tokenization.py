@@ -294,13 +294,16 @@ _DASHES = ("--", "—", "–")
 _ELLIPSES = ("...", "…")
 _URL = re.compile(r"(?:https?://|ftp://|www\.)\S+\Z", re.IGNORECASE)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+\Z")
-_ACRONYM = re.compile(r"(?:[A-Za-z]\.){2,}\Z")
-_ABBREVIATIONS = frozenset(
-    """Adm Ave Bros Calif Capt Co Col Conn Corp Dr Fla Gen Gov Ill Inc Jan Feb Mar Apr Aug
-    Sept Sep Oct Nov Dec Jr Ltd Mass Mich Mr Mrs Ms Mt No Prof Rep Rev Sen Sr St Tex Va
-    Wash vs etc""".split()
-)
-"""Words whose final period is part of the word when it ends a sentence (with `_ACRONYM`)."""
+_FINAL_KEEPS_PERIOD = frozenset({"U.S."})
+"""Sentence-final words that keep their period, followed by an added `.` token.
+
+In WSJ 02-21, `U.S.` does this (68 times); every other sentence-final
+abbreviation loses its period to the `.` token (`Inc .` 228 times, `Corp .`
+145, `a.m .` 23, `N.J .` 11)."""
+_CLOSERS = frozenset({"''", "'", "-RRB-", "-RSB-", "-RCB-", ">"})
+"""Forms that may follow a sentence-final period that splits (`Corp.:` keeps its period)."""
+_CURRENCY_PREFIX = re.compile(r"[A-Z]{1,3}\Z")
+"""Letters that stay attached to a following `$`, as in WSJ's `US$`, `C$`, `HK$`."""
 _LEADING_APOSTROPHE_WORDS = re.compile(r"(?:\d|(?:em|cause|til|n)\b)", re.IGNORECASE)
 """What may follow a word-initial apostrophe that is part of the word: '90s, 'em, 'cause."""
 _SPLIT_WORDS = {
@@ -335,15 +338,18 @@ class Ptb(Tokenizer):
       `'ve`, with `’` read as `'` (form `'`), and PTB's split words
       (`cannot` becomes `can not`, `gonna` `gon na`, `'Tis` `'T is`).
     - Commas split, except between two digits (`1,234`).
-    - `&` stays between two letters (`AT&T`) and `:` between two digits
-      (`3:30`); otherwise they split, as do `;`, `?`, `!`, `$`, `#`, `%`,
-      `@`, brackets, dashes (`--`, `—`, `–`, form `--`), and ellipses
-      (`...`, `…`, form `...`).
+    - `&` stays between two letters (`AT&T`), `:` between two digits
+      (`3:30`), `$` after up to three capital letters (`US$`, `C$`), and `%`
+      before a hyphen (`80%-owned`); otherwise they split, as do `;`, `?`,
+      `!`, `#`, `@`, brackets, dashes (`--`, `—`, `–`, form `--`), and
+      ellipses (`...`, `…`, form `...`). `£` splits with form `#`, which is
+      how WSJ writes the pound sign.
     - URLs and e-mail addresses stay whole, once surrounding punctuation is
       split off.
-    - Only a line's final period splits. When the last word is an
-      abbreviation (`U.S.`, `Corp.`), it keeps its period and a zero-width
-      `.` token follows it, as PTB adds one.
+    - Only a line's final period splits, as in WSJ, where a sentence-final
+      abbreviation also loses its period (`Inc.` becomes `Inc .`). The
+      exception is `U.S.`, which keeps its period and is followed by a
+      zero-width `.` token.
     """
 
     name = "ptb"
@@ -404,8 +410,8 @@ class Ptb(Tokenizer):
             elif c in _APOSTROPHES and b - a > 1:
                 trail.append((b - 1, b, "'"))
                 b -= 1
-            elif c == "." and final and all(f != "." for *_, f in trail):
-                if self._abbreviation(s[a:b]):
+            elif c == "." and final and all(f in _CLOSERS for *_, f in trail):
+                if s[a:b] in _FINAL_KEEPS_PERIOD:
                     abbreviation = (b, b, ".")
                     break
                 trail.append((b - 1, b, "."))
@@ -421,10 +427,6 @@ class Ptb(Tokenizer):
         """Whether a word-initial apostrophe before `s[a:b]` belongs to the word."""
         rest = s[a:b].replace("’", "'").lower()
         return bool(_LEADING_APOSTROPHE_WORDS.match(rest)) or rest in ("tis", "twas")
-
-    @staticmethod
-    def _abbreviation(word: str) -> bool:
-        return bool(_ACRONYM.match(word)) or word[:-1] in _ABBREVIATIONS
 
     def _core(self, s: str, a: int, b: int) -> list[tuple[int, int, str]]:
         """Split a chunk with its surrounding punctuation removed."""
@@ -453,6 +455,15 @@ class Ptb(Tokenizer):
                 width, form = 1, c
             elif c == ":" and not (before.isdigit() and after.isdigit()):
                 width, form = 1, c
+            elif c == "$" and _CURRENCY_PREFIX.match(s, word, i):
+                pieces.append((word, i + 1, s[word : i + 1]))
+                i += 1
+                word = i
+                continue
+            elif c == "%" and after == "-":
+                pass
+            elif c == "£":
+                width, form = 1, "#"
             elif c in ";?!$#%@<>":
                 width, form = 1, c
             elif c in _BRACKETS:
