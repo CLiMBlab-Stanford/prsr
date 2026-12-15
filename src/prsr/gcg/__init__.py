@@ -186,7 +186,13 @@ def stages(
     controller `NP-n` the subject of a clause `S [NP-SBJ [-NONE- *-n]]`
     when other children lie between or after them, and drops the extra
     spaces a few repairs add, which leave those trees as `FAIL` trees in
-    version 1 (the repaired line is written single-spaced). Versions other than 1
+    version 1 (the repaired line is written single-spaced). It also starts
+    a passive at a participle the treebank tags `JJ`, `VBD`, or `VB`, and
+    attaches a reporting parenthetical between conjuncts to the conjunct
+    before it, and gives an inverted reporting clause whose quotation
+    follows it (`Adds Smith: ...`) the analysis of an extraposed clause
+    (`V-hS`); in version 1 all three leave a verb with an argument that
+    nothing fills once the trace is deleted. Versions other than 1
     need `replacements` and `observer` to be `None`. Raises `ValueError`
     for an unknown version.
     """
@@ -242,11 +248,14 @@ def _tree_stages(line: str, version) -> tuple[str, str, str] | None:
         return None
     fixed = write_marked(root)
     try:
+        if version == DEVELOPMENT:
+            transforms.forward_clause_traces(root)
         transforms.normalize_marked(root)
         for node_rules in (rules.bottom_up_first, rules.bottom_up_second):
             root = transforms.bottom_up_tree(root, node_rules, version)
         if version == DEVELOPMENT:
             transforms.fragment_root(root)
+            transforms.parenthetical_conjuncts(root)
         root = transforms.top_down_tree(root, version)
         transforms.finish(root)
     except (top_down.Declined, transforms._Unsupported):

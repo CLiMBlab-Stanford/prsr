@@ -2,7 +2,7 @@
 
 Generalized categorial grammar as written by the ModelBlocks gcg15 reannotation.
 
-Ruleset version `draft`, digest `4366724d12f7`. This page is generated from the ruleset file; edit that file, not this page.
+Ruleset version `draft`, digest `6c158fffd81b`. This page is generated from the ruleset file; edit that file, not this page.
 
 A category is a base followed by features. Each feature is a one-letter operator and an argument, written `-aN` or, when the argument has features of its own, `-b{I-aN}`.
 
@@ -825,14 +825,34 @@ Example, *did*:
 
 #### locative-inversion
 
-A copula's fronted predicate is extracted as an adverbial modifier, leaving the subject after the verb.
+A copula's fronted predicate is extracted as an adverbial modifier, leaving the subject after the verb; the copula may be finite or not.
 
 ```
-V-aN-b{A-aN}  =>  V-aN-g{R-aN}
+?X-aN-b{A-aN}  =>  ?X-aN-g{R-aN}
 ```
 
 Example, *is*:
 
 ```
 (V-aN-g{R-aN} (V-aN-b{A-aN} is))
+```
+
+Example, *be*:
+
+```
+(B-aN-g{R-aN} (B-aN-b{A-aN} be))
+```
+
+#### predicate-gap
+
+A copula's predicate is extracted as a noun phrase, as in what it used to be.
+
+```
+?X-aN-b{A-aN}  =>  ?X-aN-gN
+```
+
+Example, *be*:
+
+```
+(B-aN-gN (B-aN-b{A-aN} be))
 ```

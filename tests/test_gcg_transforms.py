@@ -408,3 +408,68 @@ def test_development_version_gives_a_root_phrase_its_own_category():
     assert reannotate(headline, version=DEVELOPMENT).startswith("(R-aN-lS (R-aN (R-aN-bN On)")
     adjective = "(ADJP (JJ Good) (PP (IN for) (NP (PRP him))) (. .))"
     assert reannotate(adjective, version=DEVELOPMENT).startswith("(A-aN-lS (A-aN (A-aN Good)")
+
+
+def test_development_version_starts_passives_at_mistagged_participles():
+    from prsr.gcg import DEVELOPMENT, reannotate
+    from prsr.gcg.ruleset import builtin
+    from prsr.gcg.typed_trees import GCGTree
+
+    line = (
+        "(S (NP-SBJ-1 (NN Power)) (VP (MD can) (VP (VB be) (ADJP-PRD ({} abused)"
+        " (NP (-NONE- *-1)) (PP (IN by) (NP (NNS officials)))))) (. .))"
+    )
+    participle = reannotate(line.format("VBN"), version=DEVELOPMENT)
+    assert "(L-aN-vN (L-aN-bN abused))" in participle
+    assert "(A-aN (A-aN-bN abused))" in reannotate(line.format("JJ"))
+    for tag in ("JJ", "VBD", "VB"):
+        tree = reannotate(line.format(tag), version=DEVELOPMENT)
+        assert tree == participle
+        GCGTree.parse(tree, builtin("gcg15"))
+
+
+def test_development_version_keeps_raising_adjectives():
+    from prsr.gcg import DEVELOPMENT, reannotate
+
+    line = (
+        "(S (NP-SBJ-1 (PRP He)) (VP (VBZ is) (ADJP-PRD (JJ likely) (S (NP-SBJ (-NONE- *-1))"
+        " (VP (TO to) (VP (VB win)))))) (. .))"
+    )
+    tree = reannotate(line, version=DEVELOPMENT)
+    assert tree == reannotate(line)
+    assert "(A-aN-b{I-aN} likely)" in tree
+
+
+CONJOINED_PARENTHETICAL = (
+    "(S-1 (S (NP-SBJ (NNS Prices)) (VP (VBD fell))) (PRN (, ,) (S (NP-SBJ (PRP he))"
+    " (VP (VBD said) (SBAR (-NONE- 0) (S (-NONE- *T*-1))))) (, ,)) (CC but)"
+    " (S (NP-SBJ (NNS sales)) (VP (VBD rose))) (. .))"
+)
+
+
+def test_development_version_attaches_parentheticals_to_the_conjunct_before_them():
+    from prsr.gcg import DEVELOPMENT, reannotate
+    from prsr.gcg.ruleset import builtin
+    from prsr.gcg.typed_trees import GCGTree
+
+    assert "(S-lC (N-lA (N he)) (V-aN (V-aN-bC said)))" in reannotate(CONJOINED_PARENTHETICAL)
+    tree = reannotate(CONJOINED_PARENTHETICAL, version=DEVELOPMENT)
+    assert "(V-gS-lN (N-lA (N he)) (V-aN-gS (V-aN-bC said)))" in tree
+    assert "(S-cS (X-cX-dX but) (S-lC" in tree
+    GCGTree.parse(tree, builtin("gcg15"))
+
+
+def test_development_version_extraposes_quotations_after_inverted_reporting_clauses():
+    from prsr.gcg import DEVELOPMENT, reannotate
+    from prsr.gcg.ruleset import builtin
+    from prsr.gcg.typed_trees import GCGTree
+
+    line = (
+        "(SINV (VP (VBZ Adds) (S (-NONE- *T*-1))) (NP-SBJ (NNP Smith)) (: :) (`` ``)"
+        " (S-1 (NP-SBJ (PRP We)) (VP (VBP are) (ADJP-PRD (JJ done)))) (. .) ('' ''))"
+    )
+    assert "(B-aN-bV-bN-bV Adds)" in reannotate(line)
+    tree = reannotate(line, version=DEVELOPMENT)
+    assert "(V-aN-hS (V-aN-bV Adds))" in tree
+    assert "(S-lN (N-lA (N We))" in tree
+    GCGTree.parse(tree, builtin("gcg15"))

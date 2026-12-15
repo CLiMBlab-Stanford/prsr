@@ -5820,3 +5820,55 @@ for _pattern, _label, _make in _INDEXED:
     if _pattern.startswith(r"\^(S)((?!-[cp])[^ ]*?)($CODA) <(WH"):
         _key = _b_key(_pattern)
         _DEVELOPMENT[_key] = _uninverted_question(REPLACEMENTS[_key])
+
+
+def _object_star(child) -> bool:
+    """`<NP... [-NONE- *...]>`: a noun phrase over just a `*` trace."""
+    return (
+        isinstance(child, Marked)
+        and child.label.startswith("NP")
+        and len(child.children) == 1
+        and _node(child.children[0], "-NONE-")
+        and _star_word(child.children[0])
+    )
+
+
+_PASSIVE_TAGS = ("JJ", "VBD", "VB")
+
+
+def _mistagged_passive(rule):
+    """`rule`, or a passive whose participle the treebank tags `JJ`, `VBD`, or `VB`.
+
+    The passive rule starts a passive `L-aN-vN` only at a `VBN`, so a
+    passive participle tagged otherwise (`be abused *-1 by`, `bid *`)
+    keeps its object argument with nothing to fill it once the trace is
+    deleted. Here the trace must be the next child and a bare `NP`, so that
+    raising adjectives (`likely [S * to win]`) stay as they are.
+    """
+
+    def make(node, g):
+        found = rule(node, g)
+        if found is not False:
+            return found
+        children = node.children
+        if (
+            len(children) >= 2
+            and isinstance(children[0], Marked)
+            and children[0].label in _PASSIVE_TAGS
+            and children[0].children
+            and all(isinstance(w, str) for w in children[0].children)
+            and _object_star(children[1])
+        ):
+            return _rewrite(node, "".join(g), [_angle(f"L-aN{g[1]}-vN{g[2]}", children)])
+        return False
+
+    return make
+
+
+for _pattern, _label, _make, _words in _MISC:
+    if _pattern.startswith(r"\^([AR]-aN[^-]*(?!-x))([^ ]*?)($CODA) (<VBN [^>]*>( <"):
+        _key, _rule = _whole(_pattern, _label, _mistagged_passive(_make), _words)
+        _DEVELOPMENT[_key] = _rule
+        break
+else:
+    raise ValueError("the flat passive rule of top_down_node changed")
