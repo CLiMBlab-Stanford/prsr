@@ -565,6 +565,12 @@ examples = ["(V-aN (V-aN-b{B-aN} did))"]
 
 [[rules]]
 name = "locative-inversion"
-description = "A copula's fronted predicate is extracted as an adverbial modifier, leaving the subject after the verb."
-schema = "V-aN-b{A-aN}  =>  V-aN-g{R-aN}"
-examples = ["(V-aN-g{R-aN} (V-aN-b{A-aN} is))"]
+description = "A copula's fronted predicate is extracted as an adverbial modifier, leaving the subject after the verb; the copula may be finite or not."
+schema = "?X-aN-b{A-aN}  =>  ?X-aN-g{R-aN}"
+examples = ["(V-aN-g{R-aN} (V-aN-b{A-aN} is))", "(B-aN-g{R-aN} (B-aN-b{A-aN} be))"]
+
+[[rules]]
+name = "predicate-gap"
+description = "A copula's predicate is extracted as a noun phrase, as in what it used to be."
+schema = "?X-aN-b{A-aN}  =>  ?X-aN-gN"
+examples = ["(B-aN-gN (B-aN-b{A-aN} be))"]

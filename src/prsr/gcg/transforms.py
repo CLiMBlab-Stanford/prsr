@@ -1070,3 +1070,146 @@ def fragment_root(root: Marked) -> Marked:
         at = root.label.find("-lS-f")
         root.label = found + root.label[at:]
     return root
+
+
+_PUNCTUATION = (",", ":", "``", "''", "-LRB-", "-RRB-")
+
+
+def _clause_trace_index(node: Marked) -> str | None:
+    """The index `-n` of a clause trace `(S... (-NONE- *T*-n))` below `node`, or `None`."""
+    for child in node.children:
+        if not isinstance(child, Marked):
+            continue
+        if child.label.startswith("S") and len(child.children) == 1:
+            trace = child.children[0]
+            if (
+                isinstance(trace, Marked)
+                and trace.label == "-NONE-"
+                and len(trace.children) == 1
+                and isinstance(trace.children[0], str)
+            ):
+                found = re.fullmatch(r"\*T\*(-[0-9]+)", trace.children[0])
+                if found:
+                    return found[1]
+        found = _clause_trace_index(child)
+        if found is not None:
+            return found
+    return None
+
+
+def parenthetical_conjuncts(root: Marked) -> Marked:
+    """The development version's parentheticals between conjuncts, after the bottom-up passes.
+
+    A parenthetical `PRN` such as *he said* whose clause trace `*T*-n` has
+    its antecedent `-n` on the coordination or above it, and which follows a
+    conjunct (with only punctuation between) and comes before a `CC`
+    child, is attached to that
+    conjunct: both go under a new node with the conjunct's label, and the
+    antecedent index moves from the coordination to that node. The top-down
+    pass then gives the parenthetical the reporting analysis (`V-gS`, as
+    for a parenthetical outside a coordination) instead of making it a
+    conjunct whose verb keeps its clause argument.
+    """
+    _attach_parentheticals(root, [])
+    return root
+
+
+def _attach_parentheticals(node: Marked, holders: list[Marked]) -> None:
+    if re.search(r"-[0-9]+$", node.label):
+        holders = [*holders, node]
+    children = node.children
+    if any(isinstance(c, Marked) and c.label == "CC" for c in children[1:]):
+        at = 0
+        while at < len(children):
+            child = children[at]
+            if (
+                isinstance(child, Marked)
+                and child.label.startswith("PRN")
+                and any(isinstance(c, Marked) and c.label == "CC" for c in children[at + 1 :])
+                and (index := _clause_trace_index(child)) is not None
+                and any(h.label.endswith(index) for h in holders)
+            ):
+                j = at - 1
+                while (
+                    j >= 0 and isinstance(children[j], Marked) and children[j].label in _PUNCTUATION
+                ):
+                    j -= 1
+                if (
+                    j >= 0
+                    and isinstance(children[j], Marked)
+                    and children[j].label not in ("CC", "-NONE-")
+                ):
+                    conjunct = children[j]
+                    holder = next(h for h in reversed(holders) if h.label.endswith(index))
+                    holder.label = holder.label[: -len(index)]
+                    wrapped = Marked(
+                        conjunct.open, conjunct.label + index, children[j : at + 1], conjunct.close
+                    )
+                    children[j : at + 1] = [wrapped]
+                    at = j
+            at += 1
+    for child in children:
+        if isinstance(child, Marked):
+            _attach_parentheticals(child, holders)
+
+
+def forward_clause_traces(root: Marked) -> Marked:
+    """The development version's reporting clauses before their quotation, on the repaired tree.
+
+    In `(SINV (VP (VBZ Adds) (S (-NONE- *T*-n))) (NP-SBJ ...) ... (S-n ...))`
+    the quotation `S-n` follows the trace (which may also be under
+    `(SBAR (-NONE- 0) ...)`). The trace becomes `*ICH*-n`,
+    the treebank's mark for a clause that follows its trace, so that the
+    reporting clause becomes `V-hS` with the quotation as its argument,
+    as an extraposed clause does. A `*T*` trace keeps the verb's clause
+    argument with nothing to fill it.
+    """
+    _forward_traces(root)
+    return root
+
+
+def _forward_traces(node: Marked) -> None:
+    children = node.children
+    if node.label.startswith("SINV"):
+        for at, child in enumerate(children):
+            if not (isinstance(child, Marked) and child.label.startswith("VP")):
+                continue
+            for trace in _clause_complements(child):
+                if not (
+                    isinstance(trace, Marked)
+                    and trace.label.startswith("S")
+                    and len(trace.children) == 1
+                    and isinstance(trace.children[0], Marked)
+                    and trace.children[0].label == "-NONE-"
+                    and len(trace.children[0].children) == 1
+                    and isinstance(trace.children[0].children[0], str)
+                ):
+                    continue
+                empty = trace.children[0]
+                found = re.fullmatch(r"\*T\*(-[0-9]+)", empty.children[0])
+                if found and any(
+                    isinstance(later, Marked) and later.label.endswith(found[1])
+                    for later in children[at + 1 :]
+                ):
+                    empty.children[0] = "*ICH*" + found[1]
+    for child in children:
+        if isinstance(child, Marked):
+            _forward_traces(child)
+
+
+def _clause_complements(vp: Marked) -> list:
+    """The children of `vp`, with an `SBAR` over an empty complementizer replaced by its clause."""
+    found = []
+    for child in vp.children:
+        if (
+            isinstance(child, Marked)
+            and child.label.startswith("SBAR")
+            and len(child.children) == 2
+            and isinstance(child.children[0], Marked)
+            and child.children[0].label == "-NONE-"
+            and child.children[0].children == ["0"]
+        ):
+            found.append(child.children[1])
+        else:
+            found.append(child)
+    return found
